@@ -134,36 +134,30 @@ def calculate_summaries(df: pd.DataFrame) -> pd.DataFrame:
 # ------------------------------------------------------------------------------
 
 def main():
-    """Main ETL process for historical summaries."""
+    """Main ETL process for historical summaries. Raises on failure."""
     print("--- Starting Historical Summary Pipeline ---")
 
-    try:
-        with sqlite3.connect(config.DB_NAME) as conn:
-            create_summary_table(conn)
+    with sqlite3.connect(config.DB_NAME) as conn:
+        create_summary_table(conn)
 
-            print(f"📥 Loading raw data from '{config.SOURCE_TABLE}'...")
-            try:
-                gw_data_df = pd.read_sql_query(f"SELECT * FROM {config.SOURCE_TABLE}", conn)
-            except pd.errors.DatabaseError:
-                print(f"❌ Source table '{config.SOURCE_TABLE}' not found. Run 'fpl_process_historical_data.py' first.")
-                return
+        print(f"📥 Loading raw data from '{config.SOURCE_TABLE}'...")
+        try:
+            gw_data_df = pd.read_sql_query(f"SELECT * FROM {config.SOURCE_TABLE}", conn)
+        except pd.errors.DatabaseError as e:
+            raise RuntimeError(
+                f"Source table '{config.SOURCE_TABLE}' not found. Run 'fpl_process_historical_data.py' first."
+            ) from e
 
-            if gw_data_df.empty:
-                print("⚠️ Source table is empty. Aborting.")
-                return
+        if gw_data_df.empty:
+            raise RuntimeError(f"Source table '{config.SOURCE_TABLE}' is empty.")
 
-            # Transform
-            summary_df = calculate_summaries(gw_data_df)
+        # Transform
+        summary_df = calculate_summaries(gw_data_df)
 
-            # Load
-            print(f"💾 Saving {len(summary_df)} records to '{config.DESTINATION_TABLE}'...")
-            summary_df.to_sql(config.DESTINATION_TABLE, conn, if_exists='replace', index=False)
-            print("✅ Success.")
-
-    except sqlite3.Error as e:
-        print(f"❌ Database error: {e}")
-    except Exception as e:
-        print(f"❌ Unexpected error: {e}")
+        # Load
+        print(f"💾 Saving {len(summary_df)} records to '{config.DESTINATION_TABLE}'...")
+        summary_df.to_sql(config.DESTINATION_TABLE, conn, if_exists='replace', index=False)
+        print("✅ Success.")
 
 
 if __name__ == "__main__":

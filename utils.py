@@ -2,8 +2,7 @@ import logging
 import re
 import sqlite3
 import time
-from functools import lru_cache
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -26,11 +25,21 @@ logger = logging.getLogger(__name__)
 # API Helpers
 # ------------------------------------------------------------------------------
 
-@lru_cache(maxsize=4)
+# Short-lived response cache: avoids re-hitting the API on every chat message, but still
+# picks up a new gameweek in a long-running session. Failed requests are never cached.
+_CACHE_TTL_SECONDS = 300
+_response_cache: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+
+
 def fetch_json(endpoint_url: str) -> Dict[str, Any]:
     """
-    Fetch JSON data from an API endpoint with caching and retry logic.
+    Fetch JSON data from an API endpoint with a short TTL cache and retry logic.
+    Returns {} if every attempt fails.
     """
+    cached = _response_cache.get(endpoint_url)
+    if cached and time.monotonic() - cached[0] < _CACHE_TTL_SECONDS:
+        return cached[1]
+
     headers = {
         "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
     }
@@ -39,7 +48,9 @@ def fetch_json(endpoint_url: str) -> Dict[str, Any]:
         try:
             r = requests.get(endpoint_url, headers=headers, timeout=10)
             r.raise_for_status()
-            return r.json()
+            data = r.json()
+            _response_cache[endpoint_url] = (time.monotonic(), data)
+            return data
         except requests.RequestException as e:
             logger.warning(f"⚠️ API attempt {attempt + 1} failed for {endpoint_url}: {e}")
             time.sleep(1)
@@ -52,29 +63,41 @@ def fetch_json(endpoint_url: str) -> Dict[str, Any]:
 # Data Fetching
 # ------------------------------------------------------------------------------
 
+def _get_gameweek_flags() -> Tuple[Optional[int], Optional[int]]:
+    """Return (current_gw, next_gw) as flagged by the FPL API's events list."""
+    events = fetch_json(f"{config.FPL_API_URL}bootstrap-static/").get('events', [])
+    current_gw = next((gw['id'] for gw in events if gw.get('is_current')), None)
+    next_gw = next((gw['id'] for gw in events if gw.get('is_next')), None)
+    return current_gw, next_gw
+
+
 def get_current_gw() -> Optional[int]:
     """
-    Return the current Gameweek (GW) number from the FPL API.
+    Return the latest gameweek whose deadline has passed. This is the gameweek a
+    manager's published picks belong to. None before the season starts.
     """
-    data = fetch_json(f"{config.FPL_API_URL}bootstrap-static/")
-    for gw in data.get('events', []):
-        if gw.get('is_current'):
-            logger.info(f"📅 Current Gameweek identified: {gw['id']}")
-            return gw['id']
-
-    # Fallback
-    for gw in data.get('events', []):
-        if gw.get('is_next'):
-            logger.info(f"📅 Next Gameweek identified: {gw['id']}")
-            return gw['id']
-
-    logger.warning("⚠️ No current or next gameweek found.")
-    return None
+    current_gw, _ = _get_gameweek_flags()
+    return current_gw
 
 
-def get_next_fixtures(conn: sqlite3.Connection, current_gw: int) -> Dict[int, str]:
+def get_next_gw() -> Optional[int]:
     """
-    Creates a lookup map for the current gameweek's fixtures.
+    Return the gameweek the user is planning for: the next deadline. Fixtures, transfer
+    targets and the knowledge base all use this. Falls back to the current gameweek
+    once the season's last deadline has passed.
+    """
+    current_gw, next_gw = _get_gameweek_flags()
+    gw = next_gw or current_gw
+    if gw is None:
+        logger.warning("⚠️ No current or next gameweek found.")
+    else:
+        logger.info(f"📅 Planning gameweek: {gw}")
+    return gw
+
+
+def get_next_fixtures(conn: sqlite3.Connection, gameweek: int) -> Dict[int, str]:
+    """
+    Creates a lookup map for the given gameweek's fixtures.
     Returns: {team_id: "vs Arsenal (H) [Diff: 4]"}
     """
     # Get all team names first
@@ -87,7 +110,7 @@ def get_next_fixtures(conn: sqlite3.Connection, current_gw: int) -> Dict[int, st
             FROM fixtures
             WHERE gameweek = ? \
             """
-    fixtures_df = pd.read_sql_query(query, conn, params=(current_gw,))
+    fixtures_df = pd.read_sql_query(query, conn, params=(gameweek,))
 
     fixture_map = {}
     for _, row in fixtures_df.iterrows():
@@ -102,9 +125,12 @@ def get_next_fixtures(conn: sqlite3.Connection, current_gw: int) -> Dict[int, st
     return fixture_map
 
 
-def get_user_team(team_id: int, gw: int) -> Dict[str, Any]:
+def get_user_team(team_id: int, picks_gw: int, fixture_gw: int) -> Dict[str, Any]:
     """
     Fetch user's FPL team info AND explicitly attach their next fixture.
+
+    picks_gw: gameweek whose published picks to read (deadline already passed).
+    fixture_gw: upcoming gameweek whose opponents to attach.
     """
     team_info = {'player_data': [], 'rank_string': "Rank info unavailable."}
 
@@ -123,8 +149,8 @@ def get_user_team(team_id: int, gw: int) -> Dict[str, Any]:
         )
 
     # 2. Fetch Current Team Picks
-    if gw:
-        picks_url = f"{config.FPL_API_URL}entry/{team_id}/event/{gw}/picks/"
+    if picks_gw:
+        picks_url = f"{config.FPL_API_URL}entry/{team_id}/event/{picks_gw}/picks/"
         picks_data = fetch_json(picks_url)
 
         player_ids = [p['element'] for p in picks_data.get('picks', [])]
@@ -133,7 +159,7 @@ def get_user_team(team_id: int, gw: int) -> Dict[str, Any]:
             try:
                 with sqlite3.connect(config.DB_NAME) as conn:
                     # 1. Get the fixture map for the upcoming week
-                    fixture_map = get_next_fixtures(conn, gw)
+                    fixture_map = get_next_fixtures(conn, fixture_gw)
 
                     # 2. Get the players
                     placeholders = ",".join("?" * len(player_ids))
@@ -202,43 +228,21 @@ def query_faiss(
         return []
 
 
-def get_context_for_players(
-        player_names: List[str],
-        faiss_index,
-        documents,
-        embedding_model,
-        metadatas: List[Dict]
-) -> List[str]:
-    """
-    Specific retrieval strategy for player analysis.
-    """
-    docs = []
-    unique_names = list(set(player_names))
-
-    for name in unique_names:
-        query = f"Player Analysis: {name} [Current Status] form fixtures"
-        # We ONLY want player status docs here
-        player_docs = query_faiss(query, 5, faiss_index, documents, embedding_model, metadatas,
-                                  doc_type="current_status")
-        docs.extend(player_docs)
-
-    unique_docs = list(dict.fromkeys(docs))
-    return unique_docs
-
-
 # ------------------------------------------------------------------------------
 # Analysis Logic
 # ------------------------------------------------------------------------------
 
-def find_transfer_targets(conn: sqlite3.Connection, current_gw: int, exclude_ids: List[int] = None,
-                          num_gameweeks: int = 3, top_n: int = 15) -> List[str]:
+def find_transfer_targets(conn: sqlite3.Connection, next_gw: int, exclude_ids: List[int] = None,
+                          num_gameweeks: int = 3, top_n: int = 15) -> List[Dict[str, Any]]:
     """
-    Identify transfer targets, EXCLUDING players the user already owns.
+    Identify transfer targets over the next `num_gameweeks` starting at `next_gw`,
+    EXCLUDING players the user already owns.
+    Returns [{'player_id', 'name', 'position'}, ...] ranked best first.
     """
     try:
         # 1. Calculate Fixture Difficulty (Same as before)
         fixtures_df = pd.read_sql_query("SELECT * FROM fixtures", conn)
-        future_mask = (fixtures_df["gameweek"] >= current_gw) & (fixtures_df["gameweek"] < current_gw + num_gameweeks)
+        future_mask = (fixtures_df["gameweek"] >= next_gw) & (fixtures_df["gameweek"] < next_gw + num_gameweeks)
         future_games = fixtures_df[future_mask].copy()
 
         if future_games.empty:
@@ -270,15 +274,12 @@ def find_transfer_targets(conn: sqlite3.Connection, current_gw: int, exclude_ids
         # Score = Form + Fixtures + Market Trend
         players_df["score"] = (players_df["form"] * 1.5) + ((5 - players_df["next_difficulty"]) * 2.0)
 
-        # 5. Format Output with Position (So LLM doesn't make illegal swaps)
+        # 5. Return IDs (for exact document lookup) plus name/position for logging
         top_players = players_df.nlargest(top_n, "score")
+        results = top_players[["player_id", "name", "position"]].to_dict("records")
 
-        results = []
-        for _, p in top_players.iterrows():
-            # "Semenyo (MID)"
-            results.append(f"{p['name']} ({p['position']})")
-
-        logger.info(f"🎯 Top targets (excluding owned): {results[:5]}")
+        preview = [f"{p['name']} ({p['position']})" for p in results[:5]]
+        logger.info(f"🎯 Top targets (excluding owned): {preview}")
         return results
 
     except Exception as e:

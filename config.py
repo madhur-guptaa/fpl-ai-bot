@@ -17,6 +17,15 @@ DB_NAME = os.path.join(PROJECT_ROOT, "fpl_data.db")
 SOURCE_TABLE = "historical_gameweek_data"
 DESTINATION_TABLE = "historical_player_data"
 
+# Raw per-gameweek CSVs used to build the historical tables
+HISTORICAL_DATA_DIR = os.path.join(PROJECT_ROOT, "historical_gw_data")
+
+# ------------------------------------------------------------------------------
+# FPL Domain Constants
+# ------------------------------------------------------------------------------
+# FPL API 'element_type' -> position label
+POSITION_MAP = {1: "GK", 2: "DEF", 3: "MID", 4: "FWD"}
+
 # ------------------------------------------------------------------------------
 # Model Configuration
 # ------------------------------------------------------------------------------

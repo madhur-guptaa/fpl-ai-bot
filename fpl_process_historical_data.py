@@ -102,8 +102,7 @@ def create_fpl_database(base_dir_path: str, db_name: str):
     """
     base_dir = Path(base_dir_path)
     if not base_dir.is_dir():
-        print(f"Error: Base directory '{base_dir}' does not exist. Aborting.")
-        return
+        raise FileNotFoundError(f"Historical data directory '{base_dir}' does not exist.")
 
     print(f"--- Starting Historical Data ETL from '{base_dir}' ---")
     all_gw_dfs: List[pd.DataFrame] = []
@@ -136,25 +135,23 @@ def create_fpl_database(base_dir_path: str, db_name: str):
                 all_gw_dfs.append(processed_df)
 
     if not all_gw_dfs:
-        print("Error: No valid data found. Check directory structure.")
-        return
+        raise RuntimeError(f"No valid gameweek CSVs found under '{base_dir}'. Check directory structure.")
 
     # Step 3: Concatenate and Load to DB
     print("\nMerging all seasons into a single dataset...")
     historical_gameweek_data = pd.concat(all_gw_dfs, ignore_index=True)
 
-    table_name = "historical_gameweek_data"
     print(f"Saving {len(historical_gameweek_data):,} rows to SQLite database: {db_name}...")
+    with sqlite3.connect(db_name) as conn:
+        historical_gameweek_data.to_sql(config.SOURCE_TABLE, conn, if_exists="replace", index=False)
+    print("✅ Data successfully saved.")
 
-    try:
-        with sqlite3.connect(db_name) as conn:
-            historical_gameweek_data.to_sql(table_name, conn, if_exists="replace", index=False)
-        print("✅ Data successfully saved.")
-    except Exception as e:
-        print(f"❌ Database Write Error: {e}")
+
+def main():
+    """Load the raw historical CSVs into SQLite. Raises on failure."""
+    create_fpl_database(base_dir_path=config.HISTORICAL_DATA_DIR, db_name=config.DB_NAME)
+    print("\n--- Historical Data Processing Complete ---")
 
 
 if __name__ == "__main__":
-    # Ensure config.DB_NAME is correctly set in your config.py
-    create_fpl_database(base_dir_path="historical_gw_data", db_name=config.DB_NAME)
-    print("\n--- Historical Data Processing Complete ---")
+    main()

@@ -8,6 +8,7 @@ import pandas as pd
 from sentence_transformers import SentenceTransformer
 
 import config  # Import centralized configuration
+import utils
 
 # ------------------------------------------------------------------------------
 # Logging Setup
@@ -27,37 +28,37 @@ logger = logging.getLogger(__name__)
 # Data Loading
 # ------------------------------------------------------------------------------
 
-def get_current_gw(fixtures_df: pd.DataFrame) -> int:
-    """Return the current or next gameweek based on fixture times."""
-    now = pd.to_datetime("now", utc=True)
-    future_fixtures = fixtures_df[pd.to_datetime(fixtures_df["kickoff_time"]) > now]
+def get_planning_gw(fixtures_df: pd.DataFrame) -> int:
+    """
+    Return the gameweek documents should describe: the next deadline, using the same
+    definition as the chat UI (utils.get_next_gw). Falls back to the fixtures table
+    if the API is unreachable.
+    """
+    gw = utils.get_next_gw()
+    if gw is None:
+        now = pd.to_datetime("now", utc=True)
+        future_fixtures = fixtures_df[pd.to_datetime(fixtures_df["kickoff_time"]) > now]
+        if not future_fixtures.empty:
+            gw = int(future_fixtures["gameweek"].min())
+        else:
+            gw = int(fixtures_df["gameweek"].max())  # Season finished
 
-    if not future_fixtures.empty:
-        gw = int(future_fixtures["gameweek"].min())
-    else:
-        gw = int(fixtures_df["gameweek"].max())  # Season finished
-
-    logger.info(f"📅 Determined Current Gameweek: {gw}")
+    logger.info(f"📅 Building documents for Gameweek: {gw}")
     return gw
 
 
 def load_all_data_from_db() -> Tuple[pd.DataFrame, ...]:
-    """Load all required FPL data tables from SQLite."""
-    try:
-        with sqlite3.connect(config.DB_NAME) as conn:
-            logger.info(f"📥 Loading data from {config.DB_NAME}...")
-            players = pd.read_sql_query("SELECT * FROM players", conn)
-            teams = pd.read_sql_query("SELECT * FROM teams", conn)
-            fixtures = pd.read_sql_query("SELECT * FROM fixtures", conn)
-            season_summary = pd.read_sql_query(f"SELECT * FROM {config.DESTINATION_TABLE}", conn)
-            historical_gw = pd.read_sql_query(f"SELECT * FROM {config.SOURCE_TABLE}", conn)
-            player_gw_stats = pd.read_sql_query("SELECT * FROM player_gameweek_stats", conn)
+    """Load all required FPL data tables from SQLite. Raises if a table is missing."""
+    with sqlite3.connect(config.DB_NAME) as conn:
+        logger.info(f"📥 Loading data from {config.DB_NAME}...")
+        players = pd.read_sql_query("SELECT * FROM players", conn)
+        teams = pd.read_sql_query("SELECT * FROM teams", conn)
+        fixtures = pd.read_sql_query("SELECT * FROM fixtures", conn)
+        season_summary = pd.read_sql_query(f"SELECT * FROM {config.DESTINATION_TABLE}", conn)
+        player_gw_stats = pd.read_sql_query("SELECT * FROM player_gameweek_stats", conn)
 
-        logger.info("✅ All tables loaded.")
-        return players, teams, fixtures, season_summary, historical_gw, player_gw_stats
-    except Exception as e:
-        logger.exception(f"❌ Database load failed: {e}")
-        return (None,) * 6
+    logger.info("✅ All tables loaded.")
+    return players, teams, fixtures, season_summary, player_gw_stats
 
 
 # ------------------------------------------------------------------------------
@@ -96,8 +97,8 @@ def create_player_status_documents(players_df, teams_df, fixtures_df, team_recor
                 opp_id = fix["away_team_id"] if is_home else fix["home_team_id"]
                 opp_name = team_map.get(opp_id, "Unknown")
 
-                # Contextual Difficulty
-                difficulty = fix["home_difficulty"] if not is_home else fix["away_difficulty"]
+                # Difficulty from this player's perspective (home_difficulty is the home team's FDR)
+                difficulty = fix["home_difficulty"] if is_home else fix["away_difficulty"]
                 venue_str = "(Home)" if is_home else "(Away)"
 
                 opponent_info = f"Next Match: vs {opp_name} {venue_str}. Difficulty Rating: {difficulty}/5."
@@ -166,10 +167,10 @@ def create_fixture_run_documents(teams_df, fixtures_df, current_gw) -> Tuple[Lis
             is_home = fix['home_team_id'] == team_id
             opp_id = fix['away_team_id'] if is_home else fix['home_team_id']
             opp_name = team_map.get(opp_id, "Unknown")
-            diff = fix['home_difficulty'] if not is_home else fix['away_difficulty']
+            diff = fix['home_difficulty'] if is_home else fix['away_difficulty']
             venue = "(H)" if is_home else "(A)"
 
-            run_desc.append(f"GW{fix['gameweek']}: {opp_name} {venue} [Diff: {diff}]")
+            run_desc.append(f"GW{int(fix['gameweek'])}: {opp_name} {venue} [Diff: {diff}]")
             total_difficulty += diff
 
         # Heuristic for the LLM
@@ -191,10 +192,10 @@ def create_fixture_run_documents(teams_df, fixtures_df, current_gw) -> Tuple[Lis
 # Main Builder
 # ------------------------------------------------------------------------------
 
-def create_documents(players_df, teams_df, fixtures_df, season_summary_df, historical_gw_df, player_gw_stats_df):
+def create_documents(players_df, teams_df, fixtures_df, season_summary_df, player_gw_stats_df):
     """Orchestrates the creation of all knowledge base documents."""
 
-    current_gw = get_current_gw(fixtures_df)
+    current_gw = get_planning_gw(fixtures_df)
 
     # 1. Enrich Players DF with aggregated stats
     current_season_agg = player_gw_stats_df.groupby('player_id').agg(
@@ -203,10 +204,6 @@ def create_documents(players_df, teams_df, fixtures_df, season_summary_df, histo
     ).reset_index()
 
     players_df = pd.merge(players_df, current_season_agg, on='player_id', how='left').fillna(0)
-
-    # Map position IDs to names
-    pos_map = {1: 'GK', 2: 'DEF', 3: 'MID', 4: 'FWD'}
-    players_df['position'] = players_df['position'].map(pos_map)
 
     # 2. Calculate Team Win/Loss Records
     # (Placeholder: In a full app, you'd calculate W-D-L from fixtures_df)
@@ -239,40 +236,32 @@ def create_documents(players_df, teams_df, fixtures_df, season_summary_df, histo
 def build_vector_store_with_faiss(documents, metadatas):
     """Embeds text and saves to FAISS index."""
     if not documents:
-        logger.warning("⚠️ No documents to embed.")
-        return
+        raise RuntimeError("No documents to embed. Is the database populated?")
 
-    try:
-        logger.info(f"🧠 Loading Model: {config.EMBEDDING_MODEL_NAME}")
-        model = SentenceTransformer(config.EMBEDDING_MODEL_NAME)
+    logger.info(f"🧠 Loading Model: {config.EMBEDDING_MODEL_NAME}")
+    model = SentenceTransformer(config.EMBEDDING_MODEL_NAME)
 
-        logger.info(f"📉 Encoding {len(documents)} documents...")
-        embeddings = model.encode(documents, show_progress_bar=True, batch_size=32)
+    logger.info(f"📉 Encoding {len(documents)} documents...")
+    embeddings = model.encode(documents, show_progress_bar=True, batch_size=32)
 
-        # FAISS Index
-        d = embeddings.shape[1]
-        index = faiss.IndexFlatL2(d)
-        index.add(embeddings.astype('float32'))
+    # FAISS Index
+    d = embeddings.shape[1]
+    index = faiss.IndexFlatL2(d)
+    index.add(embeddings.astype('float32'))
 
-        # Save Artifacts
-        faiss.write_index(index, config.FAISS_INDEX_PATH)
-        with open(config.DOCUMENTS_PATH, "wb") as f:
-            pickle.dump(documents, f)
-        with open(config.METADATA_PATH, "wb") as f:
-            pickle.dump(metadatas, f)
+    # Save Artifacts
+    faiss.write_index(index, config.FAISS_INDEX_PATH)
+    with open(config.DOCUMENTS_PATH, "wb") as f:
+        pickle.dump(documents, f)
+    with open(config.METADATA_PATH, "wb") as f:
+        pickle.dump(metadatas, f)
 
-        logger.info(f"✅ Knowledge Base Built! Index saved to {config.FAISS_INDEX_PATH}")
-
-    except Exception as e:
-        logger.exception(f"❌ FAISS Build Failed: {e}")
+    logger.info(f"✅ Knowledge Base Built! Index saved to {config.FAISS_INDEX_PATH}")
 
 
 def main():
     logger.info("--- 🚀 Starting Knowledge Base Builder ---")
     data = load_all_data_from_db()
-    if data[0] is None:
-        return
-
     documents, metadatas = create_documents(*data)
     build_vector_store_with_faiss(documents, metadatas)
     logger.info("--- 🎉 Pipeline Complete ---")

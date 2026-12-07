@@ -1,4 +1,5 @@
 import os
+import sqlite3
 import sys
 import time
 
@@ -9,8 +10,9 @@ from rich.prompt import Prompt
 import config
 import fpl_assistant
 import fpl_build_vector_db
-# Import your modules
 import fpl_process_api
+import fpl_process_historical_data
+import fpl_process_historical_summary
 
 console = Console()
 
@@ -35,6 +37,33 @@ def run_etl_refresh():
         sys.exit(1)
 
 
+def historical_tables_exist() -> bool:
+    """True if the historical summary table (static, built once) is already in the DB."""
+    if not os.path.exists(config.DB_NAME):
+        return False
+    with sqlite3.connect(config.DB_NAME) as conn:
+        row = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (config.DESTINATION_TABLE,)
+        ).fetchone()
+    return row is not None
+
+
+def run_historical_build():
+    """Historical seasons never change, so only build them when missing."""
+    if historical_tables_exist():
+        console.print("\n[dim]📚 Historical tables already present; skipping.[/dim]")
+        return
+
+    console.print("\n[bold cyan]📚 Building Historical Tables (one-time)...[/bold cyan]")
+    try:
+        fpl_process_historical_data.main()
+        fpl_process_historical_summary.main()
+        console.print("[bold green]✅ Historical Tables Built![/bold green]")
+    except Exception as e:
+        console.print(f"[bold red]❌ Historical Build Failed:[/bold red] {e}")
+        sys.exit(1)
+
+
 def run_knowledge_build():
     console.print("\n[bold cyan]🧠 Step 2: Rebuilding Knowledge Base (RAG)...[/bold cyan]")
     try:
@@ -52,7 +81,7 @@ def launch_assistant():
         print("Initializing services...")
         fpl_assistant.FAISSService.get_instance()
         fpl_assistant.ModelService.get_instance()
-        fpl_assistant.demo.launch()
+        fpl_assistant.demo.launch(theme=fpl_assistant.THEME)
     except Exception as e:
         console.print(f"[bold red]❌ UI Launch Failed:[/bold red] {e}")
 
@@ -69,10 +98,12 @@ def main():
 
         if choice == "1":
             run_etl_refresh()
+            run_historical_build()
             run_knowledge_build()
             launch_assistant()
         elif choice == "2":
             run_etl_refresh()
+            run_historical_build()
             run_knowledge_build()
             Prompt.ask("\nPress Enter to return to menu...")
         elif choice == "3":

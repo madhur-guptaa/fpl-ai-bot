@@ -72,6 +72,7 @@ class FAISSService:
         self.documents = None
         self.embedding_model = None
         self.metadatas = None
+        self.status_doc_by_player: Dict[int, str] = {}
 
     @classmethod
     def get_instance(cls):
@@ -89,6 +90,12 @@ class FAISSService:
                 self.documents = pickle.load(f)
             with open(config.METADATA_PATH, "rb") as f:
                 self.metadatas = pickle.load(f)
+            # Exact player_id -> status document index (no semantic search needed for known players)
+            self.status_doc_by_player = {
+                meta["player_id"]: doc
+                for doc, meta in zip(self.documents, self.metadatas)
+                if meta.get("doc_type") == "current_status"
+            }
             logger.info(f"✅ RAG System Ready ({len(self.documents)} documents loaded).")
         except Exception as e:
             logger.error(f"❌ Failed to load RAG assets. Did you run 'fpl_build_vector_db.py'? Error: {e}")
@@ -99,6 +106,14 @@ class FAISSService:
         return utils.query_faiss(query, top_k, self.index, self.documents, self.embedding_model, self.metadatas,
                                  doc_type)
 
+    def get_player_docs(self, player_ids: List[int]) -> List[str]:
+        """Return the current-status document for each player, in order, skipping unknown IDs."""
+        docs = [self.status_doc_by_player.get(int(pid)) for pid in dict.fromkeys(player_ids)]
+        missing = sum(d is None for d in docs)
+        if missing:
+            logger.warning(f"⚠️ {missing} player(s) have no status document. Rebuild the knowledge base?")
+        return [d for d in docs if d]
+
 
 # ------------------------------------------------------------------------------
 # Context Builders
@@ -106,35 +121,25 @@ class FAISSService:
 
 class FPLService:
     @staticmethod
-    def get_user_team_context(player_names: List[str], faiss_service: FAISSService) -> str:
-        """Retrieves specific docs for the players currently in the user's team."""
-        docs = utils.get_context_for_players(
-            player_names, faiss_service.index, faiss_service.documents, faiss_service.embedding_model,
-            faiss_service.metadatas
-        )
-        return "\n---\n".join(docs)
+    def get_user_team_context(player_ids: List[int], faiss_service: FAISSService) -> str:
+        """Retrieves the status docs for the players currently in the user's team."""
+        return "\n---\n".join(faiss_service.get_player_docs(player_ids))
 
     @staticmethod
-    def get_transfer_context(conn: sqlite3.Connection, current_gw: int, faiss_service: FAISSService,
+    def get_transfer_context(conn: sqlite3.Connection, next_gw: int, faiss_service: FAISSService,
                              user_player_ids: List[int]) -> str:
         """
         1. Identifies top transfer targets using the algorithm in utils.py.
            (Excludes players the user already owns)
-        2. Retrieves their RAG documents (Form, Fixtures, etc.).
+        2. Retrieves their status documents (Form, Fixtures, etc.) by player_id.
         """
         # Pass exclude_ids to prevent recommending owned players
-        candidates = utils.find_transfer_targets(conn, current_gw, exclude_ids=user_player_ids)
+        candidates = utils.find_transfer_targets(conn, next_gw, exclude_ids=user_player_ids)
 
         if not candidates:
             return "No transfer targets identified."
 
-        # Clean names for FAISS (remove position tags like ' (MID)')
-        candidate_names = [c.split(" (")[0] for c in candidates]
-
-        docs = utils.get_context_for_players(
-            candidate_names, faiss_service.index, faiss_service.documents, faiss_service.embedding_model,
-            faiss_service.metadatas
-        )
+        docs = faiss_service.get_player_docs([c["player_id"] for c in candidates])
         return "\n---\n".join(docs)
 
 
@@ -142,7 +147,16 @@ class FPLService:
 # Prompt Construction
 # ------------------------------------------------------------------------------
 
-def format_history(history: List[Dict[str, str]]) -> str:
+def _message_text(content: Any) -> str:
+    """Gradio 6 stores message content as a list of parts ({'type': 'text', 'text': ...}); older versions use str."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return " ".join(part.get("text", "") for part in content if isinstance(part, dict)).strip()
+    return ""
+
+
+def format_history(history: List[Dict[str, Any]]) -> str:
     """Converts the Gradio 'messages' format into a string for the prompt context."""
     if not history:
         return "No prior conversation."
@@ -150,7 +164,7 @@ def format_history(history: List[Dict[str, str]]) -> str:
     formatted = []
     for msg in history[-4:]:  # Only keep last 4 turns to save context window
         role = "User" if msg['role'] == "user" else "Assistant"
-        formatted.append(f"{role}: {msg['content']}")
+        formatted.append(f"{role}: {_message_text(msg.get('content'))}")
     return "\n".join(formatted)
 
 
@@ -225,7 +239,7 @@ def chat_logic(
     # 2. Service Initialization
     faiss_service = FAISSService.get_instance()
     model_service = ModelService.get_instance()
-    current_gw = utils.get_current_gw()
+    next_gw = utils.get_next_gw()
 
     # 3. Intent Classification
     advice_keywords = [
@@ -253,16 +267,16 @@ def chat_logic(
     transfer_context = ""
     chip_advice = ""
 
-    if is_advice_query and current_gw:
+    if is_advice_query and next_gw:
         try:
             with sqlite3.connect(config.DB_NAME) as conn:
                 # Extract IDs from the user_team state to exclude them from transfer targets
                 current_ids = [p['player_id'] for p in user_team.get('player_data', []) if 'player_id' in p]
 
                 transfer_context = FPLService.get_transfer_context(
-                    conn, current_gw, faiss_service, user_player_ids=current_ids
+                    conn, next_gw, faiss_service, user_player_ids=current_ids
                 )
-            chip_advice = utils.get_chip_strategy_advice(user_team.get("player_data", []), current_gw)
+            chip_advice = utils.get_chip_strategy_advice(user_team.get("player_data", []), next_gw)
         except Exception as e:
             logger.warning(f"⚠️ Advice retrieval warning: {e}")
 
@@ -363,26 +377,30 @@ def set_team_info(team_id_str: str, risk_level: str):
     gr.Info(f"🔄 Fetching data for Team {team_id}...")
 
     try:
-        current_gw = utils.get_current_gw()
-        if not current_gw:
+        # Picks are published per gameweek once its deadline passes, so read the latest
+        # deadline's picks but attach fixtures for the upcoming deadline.
+        picks_gw = utils.get_current_gw()
+        fixture_gw = utils.get_next_gw()
+        if not fixture_gw:
             raise gr.Error("Could not connect to FPL API (No current Gameweek).")
+        if not picks_gw:
+            raise gr.Error("The season hasn't started yet: team picks are published after the GW1 deadline.")
 
         # Fetch basic team info (Includes Next Match Logic from utils)
-        user_team = utils.get_user_team(team_id, current_gw)
+        user_team = utils.get_user_team(team_id, picks_gw, fixture_gw)
         if not user_team or not user_team.get("player_data"):
             raise gr.Error(f"Team {team_id} not found or has no players.")
 
         player_summaries = []
-        player_names = []
+        player_ids = []
 
         for p in user_team["player_data"]:
-            name = p['name']
-            player_names.append(name)
+            player_ids.append(p['player_id'])
 
             # --- Rich Context Injection ---
-            # Includes 'Next Match' to prevent hallucinations
+            # Includes position (for legal swaps) and 'Next Match' to prevent hallucinations
             summary = (
-                f"{name} | "
+                f"{p['name']} ({p.get('position', '?')}) | "
                 f"Next: {p.get('next_match', 'N/A')} | "
                 f"Form: {p.get('form', 0)} | "
                 f"xG: {p.get('xG', 0)} | "
@@ -394,9 +412,9 @@ def set_team_info(team_id_str: str, risk_level: str):
 
         # We need the FAISS service to get player context
         faiss_service = FAISSService.get_instance()
-        user_context = FPLService.get_user_team_context(player_names, faiss_service)
+        user_context = FPLService.get_user_team_context(player_ids, faiss_service)
 
-        gr.Info(f"✅ Success! Loaded {len(player_names)} players for Team {team_id}.")
+        gr.Info(f"✅ Success! Loaded {len(player_ids)} players for Team {team_id}.")
         return team_id, risk_level, user_team, user_team_list, user_context
 
     except Exception as e:
@@ -408,7 +426,10 @@ def set_team_info(team_id_str: str, risk_level: str):
 # Gradio App Launcher
 # ------------------------------------------------------------------------------
 
-with gr.Blocks(theme=gr.themes.Soft(), title="FPL AI Agent") as demo:
+# Gradio 6: theme is passed to launch(), see launch_ui()
+THEME = gr.themes.Soft()
+
+with gr.Blocks(title="FPL AI Agent") as demo:
     # Header
     gr.Markdown(
         """
@@ -454,7 +475,6 @@ with gr.Blocks(theme=gr.themes.Soft(), title="FPL AI Agent") as demo:
         ],
         title="💬 Chat with Magujawischlichhetu the Astute",
         description="Ask questions about transfers, captaincy, and chips.",
-        type="messages",  # Uses list of dicts for history
     )
 
     # Event Wiring
@@ -472,6 +492,6 @@ if __name__ == "__main__":
         FAISSService.get_instance()
         ModelService.get_instance()
         print("--- ✅ System Ready. Launching UI ---")
-        demo.launch()
+        demo.launch(theme=THEME)
     except Exception as e:
         print(f"--- ❌ Fatal Startup Error: {e} ---")
