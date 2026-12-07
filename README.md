@@ -1,34 +1,132 @@
-# ⚽ FPL RAG Agent (Local DeepSeek R1)
+# ⚽ FPL AI Bot
 
-An intelligent Fantasy Premier League assistant that runs 100% locally on your machine. It combines **DeepSeek R1** (via MLX) with a **RAG (Retrieval-Augmented Generation)** system built on live FPL API data.
+A Fantasy Premier League assistant that runs entirely on your Mac. It pulls live data from the
+FPL API, computes legal, affordable transfers and a captain pick in code, and uses a local LLM
+(via [MLX](https://github.com/ml-explore/mlx)) to explain them and answer questions about your squad.
 
 ## 🚀 Features
-* **Hybrid RAG:** Retrieves player stats *and* upcoming fixture difficulty to ground the LLM's answers.
-* **Anti-Hallucination:** Hardcodes specific opponents into the context so the AI never guesses fixtures.
-* **Ownership Awareness:** Connects to your specific Team ID and filters out players you already own from transfer suggestions.
-* **Logic Reasoning:** Hides the raw "Chain of Thought" tokens for a clean user experience.
 
-## 🛠️ Installation
+* **Your actual squad:** loads your team by FPL Team ID, including bank and real selling prices
+  (FPL's half-of-the-rise rule, using your public transfer history). Free Hit squads revert correctly.
+* **Transfers computed, not guessed:** every suggestion is the same position, affordable from bank +
+  selling price, within the 3-per-club limit, available to play, and gains projected points.
+  The LLM presents and explains these options; it does not invent its own.
+* **Fixture-aware projections:** points over the next 3 gameweeks from form and points-per-game,
+  scaled by each fixture's difficulty, with doubles, blanks, injuries and suspensions handled.
+* **Grounded answers:** opponents, prices and stats are injected into the prompt, and the model is
+  told to decline when the answer isn't in its context.
+* **Clean reasoning-model output:** the chain of thought is hidden; you see a progress line, then the
+  answer. Running out of tokens or a truncated answer is reported, not shown as a broken reply.
+* **Measurable:** an offline eval harness scores any model on your frozen squad (see [Evals](#-evaluating-models)).
 
-1.  **Clone the repository:**
-    ```bash
-    git clone [https://github.com/yourusername/fpl-rag-agent.git](https://github.com/yourusername/fpl-rag-agent.git)
-    cd fpl-rag-agent
-    ```
+## 🧠 How it works
 
-2.  **Set up a virtual environment:**
-    ```bash
-    python -m venv venv
-    source venv/bin/activate  # On Windows: venv\Scripts\activate
-    ```
+```
+FPL API ──► fpl_process_api.py ──► SQLite (players, teams, fixtures, per-gameweek stats)
+historical_gw_data/*.csv ──► fpl_process_historical_*.py ──► SQLite (season summaries, one-time)
+SQLite ──► fpl_build_vector_db.py ──► FAISS index of player and fixture-run documents
 
-3.  **Install dependencies:**
-    ```bash
-    pip install -r requirements.txt
-    ```
+Question ──► route (advice / fixtures / general)
+         ──► fpl_optimizer.py: transfers + captain        (advice questions)
+         ──► player docs by ID + semantic search (FAISS)
+         ──► prompt ──► local LLM (MLX) ──► reasoning hidden ──► answer
+```
+
+## 🛠️ Requirements
+
+* A Mac with Apple Silicon (MLX does not run elsewhere)
+* Memory for the model: ~5 GB for the default DeepSeek-R1-Distill-Llama-8B (4-bit), more for larger models
+* Python 3 (developed with 3.15) and internet access for the FPL API and the first model download
+
+## 📦 Installation
+
+```bash
+git clone https://github.com/madhur-guptaa/fpl-ai-bot.git
+cd fpl-ai-bot
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+```
 
 ## 🏃 Usage
 
-Run the all-in-one manager:
 ```bash
 python main.py
+```
+
+| Option | What it does |
+|---|---|
+| 1. Full Setup | Refresh live data, build historical tables (first run only), rebuild the knowledge base, launch the UI |
+| 2. Refresh Data Only | The same without launching the UI. Run before each gameweek |
+| 3. Launch UI Only | Use the data you already have |
+
+In the web UI, enter your **FPL Team ID** (the number in the URL of your team's Points page on the
+FPL site) and click **Load My Team**. Then ask things like:
+
+* "Help me with transfers this week."
+* "Who should I captain?"
+* "Who does Saka play next, and is it a hard game?"
+* "Which teams have the easiest fixtures over the next three gameweeks?"
+
+The first launch downloads the LLM from Hugging Face (several GB).
+
+## ⚙️ Configuration
+
+Everything is in `config.py`:
+
+| Setting | Default | Notes |
+|---|---|---|
+| `MODEL_NAME` | `mlx-community/DeepSeek-R1-Distill-Llama-8B-4bit` | Any MLX chat model from Hugging Face |
+| `MAX_NEW_TOKENS` | `4096` | Reasoning models need room to think *and* answer |
+| `TEMPERATURE` / `TOP_P` | `0.6` / `0.95` | DeepSeek's recommended sampling for R1 distills |
+| `ENABLE_THINKING` | `None` | `True`/`False` switches reasoning on hybrid models (Qwen3.x, Gemma 4); `None` keeps the model's default |
+| `TOP_K_RESULTS` | `10` | Documents retrieved by semantic search per question |
+
+## 🧮 How recommendations are computed
+
+`fpl_optimizer.py` is plain, tested Python:
+
+* **Projection** for each of the next 3 gameweeks: `(form + points-per-game) / 2` × a fixture
+  difficulty multiplier (FDR 1 → ×1.25 … FDR 5 → ×0.7) × availability. Injured or suspended
+  players score 0 next gameweek and 50% after; doubtful players 50% next gameweek. FPL's own
+  `ep_next` is not used: in the live API it equals form for almost every player.
+* **Transfers:** for each squad player, the best affordable, same-position, available replacement
+  that keeps you within 3 per club, ranked by projected gain. The top 3 are offered as alternatives.
+* **Captain:** the squad's highest projected scorer for the next gameweek.
+
+Known limits: the public API doesn't show free transfers (one is assumed) or transfers made since the
+last deadline, and the projection weights are a heuristic that hasn't been backtested yet.
+
+## 📊 Evaluating models
+
+The `evals/` harness freezes your data and squad, asks every model the same questions, and scores
+the answers automatically: names and numbers must come from the context, the computed transfer and
+captain must be presented, unanswerable questions must be declined, and so on.
+
+```bash
+python -m evals.snapshot --team-id <your team id> --name gw15
+python -m evals.run --snapshot evals/snapshots/gw15 --repeats 3 --model mlx-community/Qwen3.5-9B-4bit
+python -m evals.report evals/results/gw15__*.json --failures
+```
+
+See [`evals/README.md`](evals/README.md) for the cases and checks. Snapshots and results contain your
+squad, so they are git-ignored.
+
+## 🗂️ Project structure
+
+| File | Purpose |
+|---|---|
+| `main.py` | Menu: refresh data, build the knowledge base, launch the UI |
+| `fpl_assistant.py` | Gradio UI, prompt building, model service, streaming |
+| `fpl_optimizer.py` | Projections, transfer and captain recommendations |
+| `utils.py` | FPL API access, gameweek logic, squad loading, retrieval, reasoning filter |
+| `prompts.py` | System prompts and the (fictional) few-shot example |
+| `fpl_process_api.py` | Live data ETL |
+| `fpl_process_historical_data.py`, `fpl_process_historical_summary.py` | Historical seasons ETL |
+| `fpl_build_vector_db.py` | Builds the FAISS knowledge base |
+| `evals/` | Offline evaluation harness |
+| `config.py` | Paths and settings |
+
+## 📄 License
+
+See [LICENSE](LICENSE).

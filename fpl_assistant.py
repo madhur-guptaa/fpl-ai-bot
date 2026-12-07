@@ -310,7 +310,7 @@ def build_prompt(message: str, history: List[Dict[str, Any]], risk_level: str, u
     # 3. Semantic Search (Static RAG)
     try:
         doc_type_filter = "fixture_run" if intent == "fixture_analysis" else "current_status"
-        rag_hits = faiss_service.query_context(message, top_k=10, doc_type=doc_type_filter)
+        rag_hits = faiss_service.query_context(message, top_k=config.TOP_K_RESULTS, doc_type=doc_type_filter)
         message_context = "\n---\n".join(rag_hits)
     except Exception as e:
         message_context = ""

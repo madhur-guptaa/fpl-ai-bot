@@ -66,4 +66,4 @@ FPL_API_URL = "https://fantasy.premierleague.com/api/"
 # Retrieval Settings
 # ------------------------------------------------------------------------------
 # Number of documents to retrieve from FAISS context
-TOP_K_RESULTS = 15
+TOP_K_RESULTS = 10
