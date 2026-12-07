@@ -4,11 +4,11 @@ import sqlite3
 import time
 from typing import List, Dict, Any, Optional, Tuple
 
-import numpy as np
 import pandas as pd
 import requests
 
 import config
+import fpl_optimizer
 
 # ------------------------------------------------------------------------------
 # Logging Setup
@@ -125,14 +125,49 @@ def get_next_fixtures(conn: sqlite3.Connection, gameweek: int) -> Dict[int, str]
     return fixture_map
 
 
+def _purchase_prices(team_id: int, player_ids: List[int], history_data: Dict[str, Any],
+                     conn: sqlite3.Connection) -> Dict[int, int]:
+    """
+    Best-effort purchase price (tenths) per squad player from public endpoints:
+    1. the latest transfer that brought the player in (ignoring Free Hit weeks, which revert);
+    2. otherwise the player's price in the manager's first gameweek (original squad).
+    Players with neither are left out (caller falls back to current price).
+    """
+    free_hit_events = {c.get("event") for c in history_data.get("chips", []) if c.get("name") == "freehit"}
+    transfers = fetch_json(f"{config.FPL_API_URL}entry/{team_id}/transfers/")
+    transfers = transfers if isinstance(transfers, list) else []
+
+    prices: Dict[int, int] = {}
+    for t in sorted(transfers, key=lambda t: (t.get("event") or 0, t.get("time") or "")):
+        if t.get("element_in") in player_ids and t.get("event") not in free_hit_events:
+            prices[t["element_in"]] = int(t["element_in_cost"])  # later transfers overwrite earlier
+
+    started_event = fetch_json(f"{config.FPL_API_URL}entry/{team_id}/").get("started_event")
+    remaining = [pid for pid in player_ids if pid not in prices]
+    if started_event and remaining:
+        placeholders = ",".join("?" * len(remaining))
+        start_prices = pd.read_sql_query(
+            f"""SELECT player_id, value FROM player_gameweek_stats
+                WHERE round = ? AND player_id IN ({placeholders})""",
+            conn, params=[started_event, *remaining],
+        ).groupby("player_id")["value"].first()
+        prices.update({int(pid): int(v) for pid, v in start_prices.items()})
+    return prices
+
+
 def get_user_team(team_id: int, picks_gw: int, fixture_gw: int) -> Dict[str, Any]:
     """
     Fetch user's FPL team info AND explicitly attach their next fixture.
 
     picks_gw: gameweek whose published picks to read (deadline already passed).
     fixture_gw: upcoming gameweek whose opponents to attach.
+
+    Returns player_data (one record per squad player, with selling_price in tenths),
+    bank (tenths), rank_string, and prices_estimated (True if any selling price is a guess).
+    Transfers made since the last deadline are not visible through the public API.
     """
-    team_info = {'player_data': [], 'rank_string': "Rank info unavailable."}
+    team_info = {'player_data': [], 'rank_string': "Rank info unavailable.", 'bank': 0,
+                 'prices_estimated': False}
 
     if not team_id:
         return team_info
@@ -148,37 +183,52 @@ def get_user_team(team_id: int, picks_gw: int, fixture_gw: int) -> Dict[str, Any
             f"Bank: £{last_gw.get('bank', 0) / 10:.1f}m."
         )
 
-    # 2. Fetch Current Team Picks
-    if picks_gw:
-        picks_url = f"{config.FPL_API_URL}entry/{team_id}/event/{picks_gw}/picks/"
-        picks_data = fetch_json(picks_url)
+    if not picks_gw:
+        return team_info
 
-        player_ids = [p['element'] for p in picks_data.get('picks', [])]
+    # 2. Fetch Current Team Picks. A Free Hit squad reverts afterwards, so plan from the
+    #    squad (and bank) of the gameweek before it.
+    picks_data = fetch_json(f"{config.FPL_API_URL}entry/{team_id}/event/{picks_gw}/picks/")
+    if picks_data.get("active_chip") == "freehit" and picks_gw > 1:
+        logger.info("🃏 Free Hit active last gameweek: using the pre-Free-Hit squad.")
+        picks_data = fetch_json(f"{config.FPL_API_URL}entry/{team_id}/event/{picks_gw - 1}/picks/")
 
-        if player_ids:
-            try:
-                with sqlite3.connect(config.DB_NAME) as conn:
-                    # 1. Get the fixture map for the upcoming week
-                    fixture_map = get_next_fixtures(conn, fixture_gw)
+    team_info['bank'] = int(picks_data.get("entry_history", {}).get("bank", 0))
+    player_ids = [p['element'] for p in picks_data.get('picks', [])]
+    if not player_ids:
+        return team_info
 
-                    # 2. Get the players
-                    placeholders = ",".join("?" * len(player_ids))
-                    query = f"""
-                        SELECT player_id, name, position, team_id, price, form, xG, xA 
-                        FROM players 
-                        WHERE player_id IN ({placeholders})
-                    """
+    try:
+        with sqlite3.connect(config.DB_NAME) as conn:
+            # 1. Get the fixture map for the upcoming week
+            fixture_map = get_next_fixtures(conn, fixture_gw)
 
-                    players_df = pd.read_sql_query(query, conn, params=player_ids)
+            # 2. Get the players
+            placeholders = ",".join("?" * len(player_ids))
+            query = f"""
+                SELECT player_id, name, position, team_id, price, form, xG, xA
+                FROM players
+                WHERE player_id IN ({placeholders})
+            """
+            players_df = pd.read_sql_query(query, conn, params=player_ids)
 
-                    # 3. Merging: Apply the fixture string directly to the dataframe
-                    # This prevents hallucinations by hardcoding the opponent
-                    players_df['next_match'] = players_df['team_id'].map(fixture_map).fillna("No Match")
+            # 3. Merging: Apply the fixture string directly to the dataframe
+            # This prevents hallucinations by hardcoding the opponent
+            players_df['next_match'] = players_df['team_id'].map(fixture_map).fillna("No Match")
 
-                    team_info['player_data'] = players_df.to_dict('records')
-                    logger.info(f"✅ Fetched details for {len(players_df)} players with fixtures.")
-            except Exception as e:
-                logger.error(f"❌ Database error fetching team picks: {e}")
+            # 4. Selling prices (what the user actually gets back when selling)
+            purchase = _purchase_prices(team_id, player_ids, history_data, conn)
+            current = players_df['price'].map(fpl_optimizer.to_tenths)
+            players_df['selling_price'] = [
+                fpl_optimizer.selling_price_tenths(purchase[pid], cur) if pid in purchase else cur
+                for pid, cur in zip(players_df['player_id'], current)
+            ]
+            team_info['prices_estimated'] = any(pid not in purchase for pid in players_df['player_id'])
+
+            team_info['player_data'] = players_df.to_dict('records')
+            logger.info(f"✅ Fetched details for {len(players_df)} players with fixtures.")
+    except Exception as e:
+        logger.error(f"❌ Database error fetching team picks: {e}")
 
     return team_info
 
@@ -231,61 +281,6 @@ def query_faiss(
 # ------------------------------------------------------------------------------
 # Analysis Logic
 # ------------------------------------------------------------------------------
-
-def find_transfer_targets(conn: sqlite3.Connection, next_gw: int, exclude_ids: List[int] = None,
-                          num_gameweeks: int = 3, top_n: int = 15) -> List[Dict[str, Any]]:
-    """
-    Identify transfer targets over the next `num_gameweeks` starting at `next_gw`,
-    EXCLUDING players the user already owns.
-    Returns [{'player_id', 'name', 'position'}, ...] ranked best first.
-    """
-    try:
-        # 1. Calculate Fixture Difficulty (Same as before)
-        fixtures_df = pd.read_sql_query("SELECT * FROM fixtures", conn)
-        future_mask = (fixtures_df["gameweek"] >= next_gw) & (fixtures_df["gameweek"] < next_gw + num_gameweeks)
-        future_games = fixtures_df[future_mask].copy()
-
-        if future_games.empty:
-            return []
-
-        team_difficulty = {}
-        home_diff = future_games.groupby("home_team_id")["home_difficulty"].mean()
-        away_diff = future_games.groupby("away_team_id")["away_difficulty"].mean()
-        all_teams = set(home_diff.index).union(set(away_diff.index))
-        for team_id in all_teams:
-            d_h = home_diff.get(team_id, np.nan)
-            d_a = away_diff.get(team_id, np.nan)
-            team_difficulty[team_id] = np.nanmean([d_h, d_a])
-
-        # 2. Select Potential Targets (Added player_id and position)
-        players_df = pd.read_sql_query(
-            "SELECT player_id, name, position, team_id, form, price, transfers_in FROM players WHERE status='a' AND price < 13.0",
-            conn
-        )
-
-        # 3. EXCLUSION LOGIC (The Fix)
-        if exclude_ids:
-            players_df = players_df[~players_df['player_id'].isin(exclude_ids)]
-
-        # 4. Scoring Logic
-        players_df['next_difficulty'] = players_df['team_id'].map(team_difficulty).fillna(5)
-        players_df["form"] = pd.to_numeric(players_df["form"], errors="coerce").fillna(0)
-
-        # Score = Form + Fixtures + Market Trend
-        players_df["score"] = (players_df["form"] * 1.5) + ((5 - players_df["next_difficulty"]) * 2.0)
-
-        # 5. Return IDs (for exact document lookup) plus name/position for logging
-        top_players = players_df.nlargest(top_n, "score")
-        results = top_players[["player_id", "name", "position"]].to_dict("records")
-
-        preview = [f"{p['name']} ({p['position']})" for p in results[:5]]
-        logger.info(f"🎯 Top targets (excluding owned): {preview}")
-        return results
-
-    except Exception as e:
-        logger.error(f"❌ Error finding transfer targets: {e}")
-        return []
-
 
 def get_chip_strategy_advice(user_team_players: List[Dict], current_gw: int) -> str:
     """

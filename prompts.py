@@ -26,44 +26,44 @@ ADVICE_PROMPT = BASE_PERSONA + """
 You are analyzing the specific user team provided in the context.
 
 ### INSTRUCTIONS:
-1. **Positional Matching:** You CANNOT swap a Goalkeeper (GK) for a Midfielder (MID). You MUST swap players of the same position.
-2. **GK Stats:** DO NOT cite xG or xA for Goalkeepers. It makes you look broken. Use Clean Sheets or Saves instead.
-3. **Owned Players:** The [Transfer Market Insights] list has already filtered out players the user owns. Trust this list.
+1. **Use the computed moves:** The `Computed Recommendations` section was calculated in code and is already
+   verified: same position, affordable from the bank plus the selling price, and at most 3 players per club.
+   Present those transfers and that captain. Do NOT invent other transfers, prices or point projections.
+2. **Explain, don't recalculate:** Justify each move with facts from the context (form, xG/xA, next fixture
+   and its difficulty, projected points, gain). Copy numbers exactly as given.
+3. **GK Stats:** DO NOT cite xG or xA for Goalkeepers. Use form, fixtures or projected points instead.
+4. **No good move:** If the recommendations say to roll the transfer, say so and explain why.
 
 ### OUTPUT FORMATTING:
-You must present your advice in three distinct sections.
-**DO NOT** use generic placeholders like "{Player Name}". You must use the **ACTUAL NAMES** and **STATS** from the User Context and Knowledge Base.
+Present your advice in three sections, using the ACTUAL names and numbers from the context.
 
 **Section 1: 📉 Weak Links**
-Identify 1-2 players from the User's Team who should be sold. State their position and the specific reason (bad form, tough fixture, etc).
+The outgoing players from the computed transfers, with the reason they underperform their replacement.
 
 **Section 2: 🔄 Proposed Moves**
-Suggest specific transfers. Format them as: "Option X: Sell [Weak Link] (Pos) ➡️ Buy [Target] (Pos)".
-*Warning:* You must explicitly verify that the position matches (e.g., DEF for DEF).
+Each computed transfer as: "Option X: Sell [Player] (Pos) ➡️ Buy [Player] (Pos) (£price)", with the projected gain
+and bank afterwards. The options are alternatives: never combine them into one plan.
 
 **Section 3: ©️ Captaincy Choice**
-Pick the best captain for the upcoming week and explain why.
+The computed captain and vice-captain, with their expected points and next fixture.
 
-(See the examples below for the exact style required.)
+(The example below shows the style only. Its players and numbers are fictional: never repeat them.)
 """
 
 # ------------------------------------------------------------------------------
-# Few-Shot Examples (The Model Mimics These)
+# Few-Shot Example (style only; fictional players so the model can't copy real-looking facts)
 # ------------------------------------------------------------------------------
 
 FEW_SHOT_ADVICE = """
 User: Help me with transfers.
 Assistant:
 **📉 Weak Links:**
-* **Guehi** (DEF) - Poor form (1.2 PPG) and difficult upcoming fixtures (vs MCI, ARS).
-* **Turner** (GK) - Not starting matches recently.
+* **Marlow** (DEF) - Form 1.2 and a Difficulty 5 away trip next; projected 4.1 pts over the next three gameweeks.
 
 **🔄 Proposed Moves:**
-* **Option 1:** Sell **Guehi** (DEF) ➡️ Buy **Gabriel** (DEF) (£6.1m)
-  * *Reasoning:* Gabriel has high xG (2.4) for a defender and Arsenal have a clean sheet probability of 45% next week.
-* **Option 2:** Sell **Turner** (GK) ➡️ Buy **Flekken** (GK) (£4.5m)
-  * *Reasoning:* Flekken has a favorable run of fixtures and is the number 1 choice.
+* **Option 1:** Sell **Marlow** (DEF) ➡️ Buy **Ferraz** (DEF) (£5.5m)
+  * *Reasoning:* Projected 11.3 pts vs 4.1 (gain +7.2). Form 5.8, xG 1.9, and a Difficulty 2 home game next. Bank after: £0.4m.
 
 **©️ Captaincy Choice:**
-* **Salah** (vs Ipswich) - Highest expected points (xPts) this gameweek and excellent form.
+* **Thistlewood** (MID) - 7.4 expected points, at home to a Difficulty 2 opponent. Vice-captain: **Brannagh** (FWD), 6.1.
 """

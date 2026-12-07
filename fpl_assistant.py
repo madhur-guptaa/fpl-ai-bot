@@ -5,12 +5,14 @@ from typing import Any, Dict, Generator, Iterable, List, Optional
 
 import faiss
 import gradio as gr
+import pandas as pd
 from mlx_lm import load, stream_generate
 from mlx_lm.generate import GenerationResponse
 from mlx_lm.sample_utils import make_sampler
 from sentence_transformers import SentenceTransformer
 
 import config
+import fpl_optimizer
 import prompts
 import utils
 
@@ -134,20 +136,35 @@ class FPLService:
 
     @staticmethod
     def get_transfer_context(conn: sqlite3.Connection, next_gw: int, faiss_service: FAISSService,
-                             user_player_ids: List[int]) -> str:
+                             user_team: Dict[str, Any]) -> str:
         """
-        1. Identifies top transfer targets using the algorithm in utils.py.
-           (Excludes players the user already owns)
-        2. Retrieves their status documents (Form, Fixtures, etc.) by player_id.
+        Computes legal, affordable transfers and captaincy in code (fpl_optimizer), then
+        attaches the incoming players' status documents so the LLM can explain them.
         """
-        # Pass exclude_ids to prevent recommending owned players
-        candidates = utils.find_transfer_targets(conn, next_gw, exclude_ids=user_player_ids)
+        squad_records = user_team.get("player_data", [])
+        if not squad_records:
+            return "No squad loaded."
 
-        if not candidates:
-            return "No transfer targets identified."
+        players_df = pd.read_sql_query(
+            "SELECT player_id, name, team_id, position, price, status, form, points_per_game, ep_next FROM players",
+            conn)
+        fixtures_df = pd.read_sql_query("SELECT * FROM fixtures", conn)
+        team_names = dict(conn.execute("SELECT team_id, name FROM teams").fetchall())
 
-        docs = faiss_service.get_player_docs([c["player_id"] for c in candidates])
-        return "\n---\n".join(docs)
+        squad = pd.DataFrame(squad_records)[["player_id", "name", "team_id", "position", "selling_price"]]
+        projections = fpl_optimizer.project_points(players_df, fixtures_df, next_gw)
+        bank = int(user_team.get("bank", 0))
+
+        suggestions = fpl_optimizer.suggest_transfers(squad, players_df, projections, bank, team_names)
+        captains = fpl_optimizer.suggest_captains(squad, players_df)
+        summary = fpl_optimizer.format_recommendations(
+            suggestions, captains, bank, next_gw, prices_estimated=user_team.get("prices_estimated", False))
+        logger.info(f"🎯 Computed transfers: {[(s.out_name, s.in_name, s.gain) for s in suggestions]}")
+
+        target_docs = faiss_service.get_player_docs([s.in_id for s in suggestions])
+        if target_docs:
+            summary += "\n\nIncoming player details:\n" + "\n---\n".join(target_docs)
+        return summary
 
 
 # ------------------------------------------------------------------------------
@@ -200,7 +217,7 @@ def format_prompt(
 **Your Squad Analysis:**
 {user_team_context}
 
-**Transfer Market Insights (Recommended Buys):**
+**Computed Recommendations (verified: same position, affordable, max 3 per club):**
 {transfer_context if transfer_context else "No transfer data requested."}
 
 **Relevant General Info:**
@@ -277,12 +294,7 @@ def chat_logic(
     if is_advice_query and next_gw:
         try:
             with sqlite3.connect(config.DB_NAME) as conn:
-                # Extract IDs from the user_team state to exclude them from transfer targets
-                current_ids = [p['player_id'] for p in user_team.get('player_data', []) if 'player_id' in p]
-
-                transfer_context = FPLService.get_transfer_context(
-                    conn, next_gw, faiss_service, user_player_ids=current_ids
-                )
+                transfer_context = FPLService.get_transfer_context(conn, next_gw, faiss_service, user_team)
             chip_advice = utils.get_chip_strategy_advice(user_team.get("player_data", []), next_gw)
         except Exception as e:
             logger.warning(f"⚠️ Advice retrieval warning: {e}")
@@ -403,6 +415,7 @@ def set_team_info(team_id_str: str, risk_level: str):
             # Includes position (for legal swaps) and 'Next Match' to prevent hallucinations
             summary = (
                 f"{p['name']} ({p.get('position', '?')}) | "
+                f"Sells: {fpl_optimizer.fmt_money(p['selling_price'])} | "
                 f"Next: {p.get('next_match', 'N/A')} | "
                 f"Form: {p.get('form', 0)} | "
                 f"xG: {p.get('xG', 0)} | "
