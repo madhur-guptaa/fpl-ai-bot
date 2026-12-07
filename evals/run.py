@@ -1,0 +1,116 @@
+"""
+Run the eval cases against one model on a frozen snapshot.
+
+    python -m evals.run --snapshot evals/snapshots/gw15
+    python -m evals.run --snapshot evals/snapshots/gw15 --model mlx-community/Qwen3.5-9B-4bit --repeats 3
+
+Each case goes through the app's real prompt pipeline (routing, computed
+recommendations, retrieval, chat template), so the score reflects the whole system.
+Results are written to evals/results/ for `python -m evals.report`.
+"""
+import argparse
+import json
+import sqlite3
+import time
+from dataclasses import asdict
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+import config
+import utils
+
+from . import checks, report
+from .cases import build_cases
+from .snapshot import load_snapshot
+
+RESULTS_ROOT = Path(config.PROJECT_ROOT) / "evals" / "results"
+
+
+def generate(model_service, prompt_str: str) -> checks.Generation:
+    """Run the model, keeping only the visible answer (reasoning stripped) plus timings."""
+    reasoning_filter = utils.ReasoningStreamFilter(prompt_opens_think=prompt_str.rstrip().endswith(utils.THINK_OPEN))
+    answer, finish_reason, tokens = "", None, 0
+    start, seconds_to_answer = time.perf_counter(), None
+
+    for response in model_service.generate_stream(prompt_str):
+        tokens, finish_reason = response.generation_tokens, response.finish_reason
+        visible = reasoning_filter.feed(response.text)
+        if visible:
+            answer = visible
+            if seconds_to_answer is None:
+                seconds_to_answer = time.perf_counter() - start
+
+    return checks.Generation(answer=answer, finish_reason=finish_reason, tokens=tokens,
+                             seconds=time.perf_counter() - start, seconds_to_answer=seconds_to_answer)
+
+
+def run_eval(snapshot_dir: str, model_name: Optional[str] = None, repeats: int = 1,
+             case_filter: Optional[str] = None) -> Dict[str, Any]:
+    snap = load_snapshot(snapshot_dir)  # must precede service creation: repoints config paths
+    if model_name:
+        config.MODEL_NAME = model_name
+
+    import fpl_assistant  # after config is repointed
+
+    faiss_service = fpl_assistant.FAISSService.get_instance()
+    model_service = fpl_assistant.ModelService.get_instance()
+
+    with sqlite3.connect(config.DB_NAME) as conn:
+        all_names = {row[0] for row in conn.execute("SELECT name FROM players")}
+    squad_names = {p["name"] for p in snap.user_team["player_data"]}
+
+    cases = [c for c in build_cases(snap) if not case_filter or case_filter in c.id]
+    runs = []
+    for case in cases:
+        bundle = fpl_assistant.build_prompt(case.question, [], "Balanced", snap.user_team, snap.user_team_list,
+                                            snap.user_context, snap.next_gw, faiss_service)
+        prompt_str = model_service.render_prompt(bundle.messages)
+        context = "\n".join(m["content"] for m in bundle.messages)
+
+        for repeat in range(1, repeats + 1):
+            gen = generate(model_service, prompt_str)
+            results = checks.run_checks(case, gen, bundle.intent, context, all_names, squad_names,
+                                        bundle.transfers, bundle.captains)
+            mark = "✓" if all(r.passed for r in results) else "✗"
+            print(f"{mark} {case.id} #{repeat}: {gen.seconds:.1f}s, {gen.tokens} tokens")
+            runs.append({
+                "case_id": case.id, "repeat": repeat, "question": case.question, "kind": case.kind,
+                "intent": bundle.intent, "answer": gen.answer, "finish_reason": gen.finish_reason,
+                "tokens": gen.tokens, "seconds": round(gen.seconds, 2),
+                "seconds_to_answer": None if gen.seconds_to_answer is None else round(gen.seconds_to_answer, 2),
+                "checks": [asdict(r) for r in results],
+            })
+
+    return {
+        "model": config.MODEL_NAME,
+        "snapshot": Path(snapshot_dir).name,
+        "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "settings": {"max_new_tokens": config.MAX_NEW_TOKENS, "temperature": config.TEMPERATURE,
+                     "top_p": config.TOP_P, "repeats": repeats},
+        "runs": runs,
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--snapshot", required=True, help="Snapshot directory (see evals.snapshot)")
+    parser.add_argument("--model", help=f"MLX model to evaluate (default: {config.MODEL_NAME})")
+    parser.add_argument("--repeats", type=int, default=1, help="Runs per case; sampling varies, 3+ is steadier")
+    parser.add_argument("--cases", help="Only run cases whose id contains this text")
+    args = parser.parse_args()
+
+    results = run_eval(args.snapshot, args.model, args.repeats, args.cases)
+
+    RESULTS_ROOT.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    out = RESULTS_ROOT / f"{results['snapshot']}__{results['model'].split('/')[-1]}__{stamp}.json"
+    out.write_text(json.dumps(results, indent=2, ensure_ascii=False))
+
+    report.print_comparison([report.summarize(results)])
+    report.print_failures(results)
+    print(f"\nSaved {out}")
+
+
+if __name__ == "__main__":
+    main()

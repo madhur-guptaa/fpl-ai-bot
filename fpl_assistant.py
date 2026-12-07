@@ -1,7 +1,8 @@
 import logging
 import pickle
 import sqlite3
-from typing import Any, Dict, Generator, Iterable, List, Optional
+from dataclasses import dataclass, field
+from typing import Any, Dict, Generator, Iterable, List, Optional, Tuple
 
 import faiss
 import gradio as gr
@@ -57,6 +58,14 @@ class ModelService:
         except Exception as e:
             logger.critical(f"❌ Failed to load LLM: {e}")
             raise
+
+    def render_prompt(self, messages: List[Dict[str, str]]) -> str:
+        """
+        Apply the model's chat template. Each message's text is compressed first, never the
+        templated string: the template's trailing '<think>\n' and special tokens must stay intact.
+        """
+        compressed = [{**m, "content": utils.compress_prompt(m["content"])} for m in messages]
+        return self.tokenizer.apply_chat_template(compressed, add_generation_prompt=True, tokenize=False)
 
     def generate_stream(self, prompt: str,
                         max_tokens: int = config.MAX_NEW_TOKENS) -> Generator[GenerationResponse, None, None]:
@@ -136,14 +145,16 @@ class FPLService:
 
     @staticmethod
     def get_transfer_context(conn: sqlite3.Connection, next_gw: int, faiss_service: FAISSService,
-                             user_team: Dict[str, Any]) -> str:
+                             user_team: Dict[str, Any]
+                             ) -> Tuple[str, List[fpl_optimizer.TransferSuggestion], List[str]]:
         """
         Computes legal, affordable transfers and captaincy in code (fpl_optimizer), then
         attaches the incoming players' status documents so the LLM can explain them.
+        Returns (prompt text, transfer suggestions, captain names best first).
         """
         squad_records = user_team.get("player_data", [])
         if not squad_records:
-            return "No squad loaded."
+            return "No squad loaded.", [], []
 
         players_df = pd.read_sql_query(
             "SELECT player_id, name, team_id, position, price, status, form, points_per_game, ep_next FROM players",
@@ -164,7 +175,7 @@ class FPLService:
         target_docs = faiss_service.get_player_docs([s.in_id for s in suggestions])
         if target_docs:
             summary += "\n\nIncoming player details:\n" + "\n---\n".join(target_docs)
-        return summary
+        return summary, suggestions, list(captains["name"])
 
 
 # ------------------------------------------------------------------------------
@@ -244,6 +255,75 @@ def format_prompt(
 # Main Chat Logic
 # ------------------------------------------------------------------------------
 
+@dataclass
+class PromptBundle:
+    """Everything one chat turn sends to the model, plus the code-computed answers for evaluation."""
+    messages: List[Dict[str, str]]
+    intent: str
+    transfers: List[fpl_optimizer.TransferSuggestion] = field(default_factory=list)
+    captains: List[str] = field(default_factory=list)
+
+
+def classify_intent(message: str) -> str:
+    """Keyword routing: 'fixture_analysis', 'player_advice' or 'general'."""
+    text = message.lower()
+    if any(k in text for k in ["fixture", "schedule", "run", "easy", "difficult"]):
+        return "fixture_analysis"
+    advice_keywords = [
+        "transfer", "change", "sell", "buy", "captain", "wildcard", "chip", "replace",
+        "optimize", "fix", "move", "suggestion", "recommend", "pick",
+        "who", "whom", "best", "option", "trade", "bench", "start", "transfers"
+    ]
+    if any(k in text for k in advice_keywords):
+        return "player_advice"
+    return "general"
+
+
+def build_prompt(message: str, history: List[Dict[str, Any]], risk_level: str, user_team: Dict[str, Any],
+                 user_team_list: str, user_context: str, next_gw: Optional[int],
+                 faiss_service: "FAISSService") -> PromptBundle:
+    """Route the question, gather context and assemble the chat messages. No model calls."""
+    # 1. Intent Determination & Prompt Selection
+    intent = classify_intent(message)
+    if intent == "player_advice":
+        system_prompt = f"{prompts.ADVICE_PROMPT}\n\n### EXAMPLES:{prompts.FEW_SHOT_ADVICE}"
+    else:
+        system_prompt = prompts.GENERAL_PROMPT
+    logger.info(f"🎯 Intent: {intent}")
+
+    # 2. Computed recommendations (advice only)
+    transfer_context, chip_advice = "", ""
+    transfers: List[fpl_optimizer.TransferSuggestion] = []
+    captains: List[str] = []
+    if intent == "player_advice" and next_gw:
+        try:
+            with sqlite3.connect(config.DB_NAME) as conn:
+                transfer_context, transfers, captains = FPLService.get_transfer_context(
+                    conn, next_gw, faiss_service, user_team)
+            chip_advice = utils.get_chip_strategy_advice(user_team.get("player_data", []), next_gw)
+        except Exception as e:
+            logger.warning(f"⚠️ Advice retrieval warning: {e}")
+
+    # 3. Semantic Search (Static RAG)
+    try:
+        doc_type_filter = "fixture_run" if intent == "fixture_analysis" else "current_status"
+        rag_hits = faiss_service.query_context(message, top_k=10, doc_type=doc_type_filter)
+        message_context = "\n---\n".join(rag_hits)
+    except Exception as e:
+        message_context = ""
+        logger.error(f"⚠️ FAISS Search failed: {e}")
+
+    # 4. Prompt Assembly
+    messages = format_prompt(
+        system_prompt, message, message_context,
+        user_team.get("rank_string", "N/A"),
+        user_team_list, user_context,
+        transfer_context, chip_advice,
+        risk_level, format_history(history)
+    )
+    return PromptBundle(messages=messages, intent=intent, transfers=transfers, captains=captains)
+
+
 def chat_logic(
         message: str,
         history: List[Dict[str, str]],  # Gradio 'messages' format
@@ -253,84 +333,17 @@ def chat_logic(
         user_team_list: str,
         user_context: str
 ) -> Generator[str, None, None]:
-    # 1. Validation
     if not team_id:
         yield "⚠️ Please enter your Team ID above and click 'Load My Team' to start."
         return
 
     logger.info(f"📨 Query Received: '{message}' | Team: {team_id}")
-
-    # 2. Service Initialization
     faiss_service = FAISSService.get_instance()
     model_service = ModelService.get_instance()
-    next_gw = utils.get_next_gw()
 
-    # 3. Intent Classification
-    advice_keywords = [
-        "transfer", "change", "sell", "buy", "captain", "wildcard", "chip", "replace",
-        "optimize", "fix", "move", "suggestion", "recommend", "pick",
-        "who", "whom", "best", "option", "trade", "bench", "start", "transfers"
-    ]
-    is_advice_query = any(k in message.lower() for k in advice_keywords)
-
-    # 4. Intent Determination & Prompt Selection
-    intent = "general"
-    if any(k in message.lower() for k in ["fixture", "schedule", "run", "easy", "difficult"]):
-        intent = "fixture_analysis"
-        system_prompt = prompts.GENERAL_PROMPT
-        logger.info("🎯 Intent: Fixture Analysis")
-    elif is_advice_query:
-        intent = "player_advice"
-        system_prompt = f"{prompts.ADVICE_PROMPT}\n\n### EXAMPLES:{prompts.FEW_SHOT_ADVICE}"
-        logger.info("🎯 Intent: Player Advice (Retrieving transfer targets...)")
-    else:
-        system_prompt = prompts.GENERAL_PROMPT
-        logger.info("🎯 Intent: General Chat")
-
-    # 5. Data Retrieval (Dynamic)
-    transfer_context = ""
-    chip_advice = ""
-
-    if is_advice_query and next_gw:
-        try:
-            with sqlite3.connect(config.DB_NAME) as conn:
-                transfer_context = FPLService.get_transfer_context(conn, next_gw, faiss_service, user_team)
-            chip_advice = utils.get_chip_strategy_advice(user_team.get("player_data", []), next_gw)
-        except Exception as e:
-            logger.warning(f"⚠️ Advice retrieval warning: {e}")
-
-    # 6. Semantic Search (Static RAG)
-    try:
-        # Determine the doc_type based on intent
-        if intent == "fixture_analysis":
-            doc_type_filter = "fixture_run"
-        else:
-            doc_type_filter = "current_status"
-
-        rag_hits = faiss_service.query_context(message, top_k=10, doc_type=doc_type_filter)
-        message_context = "\n---\n".join(rag_hits)
-    except Exception as e:
-        message_context = ""
-        logger.error(f"⚠️ FAISS Search failed: {e}")
-
-    # 7. Prompt Assembly
-    history_str = format_history(history)
-    prompt_messages = format_prompt(
-        system_prompt, message, message_context,
-        user_team.get("rank_string", "N/A"),
-        user_team_list, user_context,
-        transfer_context, chip_advice,
-        risk_level, history_str
-    )
-
-    # 8. Inference
-    # Compress each message's text, never the templated string: the template's trailing
-    # '<think>\n' and special-token layout must reach the model untouched.
-    for msg in prompt_messages:
-        msg["content"] = utils.compress_prompt(msg["content"])
-    prompt_str = model_service.tokenizer.apply_chat_template(
-        prompt_messages, add_generation_prompt=True, tokenize=False
-    )
+    bundle = build_prompt(message, history, risk_level, user_team, user_team_list, user_context,
+                          utils.get_next_gw(), faiss_service)
+    prompt_str = model_service.render_prompt(bundle.messages)
 
     logger.info("🤖 Generating response...")
     yield from stream_answer(model_service.generate_stream(prompt_str), prompt_str)
@@ -379,6 +392,42 @@ def stream_answer(responses: Iterable[GenerationResponse], prompt_str: str) -> G
 # UI Callbacks
 # ------------------------------------------------------------------------------
 
+def load_team_state(team_id: int) -> Tuple[Dict[str, Any], str, str]:
+    """
+    Fetch a manager's squad and build the context the chat uses:
+    (user_team, user_team_list, user_context). Raises ValueError with a user-facing message.
+    """
+    # Picks are published per gameweek once its deadline passes, so read the latest
+    # deadline's picks but attach fixtures for the upcoming deadline.
+    picks_gw = utils.get_current_gw()
+    fixture_gw = utils.get_next_gw()
+    if not fixture_gw:
+        raise ValueError("Could not connect to FPL API (No current Gameweek).")
+    if not picks_gw:
+        raise ValueError("The season hasn't started yet: team picks are published after the GW1 deadline.")
+
+    # Fetch basic team info (Includes Next Match Logic from utils)
+    user_team = utils.get_user_team(team_id, picks_gw, fixture_gw)
+    if not user_team or not user_team.get("player_data"):
+        raise ValueError(f"Team {team_id} not found or has no players.")
+
+    # --- Rich Context Injection ---
+    # Includes position (for legal swaps) and 'Next Match' to prevent hallucinations
+    user_team_list = "\n".join(
+        f"{p['name']} ({p.get('position', '?')}) | "
+        f"Sells: {fpl_optimizer.fmt_money(p['selling_price'])} | "
+        f"Next: {p.get('next_match', 'N/A')} | "
+        f"Form: {p.get('form', 0)} | "
+        f"xG: {p.get('xG', 0)} | "
+        f"xA: {p.get('xA', 0)}"
+        for p in user_team["player_data"]
+    )
+
+    player_ids = [p['player_id'] for p in user_team["player_data"]]
+    user_context = FPLService.get_user_team_context(player_ids, FAISSService.get_instance())
+    return user_team, user_team_list, user_context
+
+
 def set_team_info(team_id_str: str, risk_level: str):
     """
     Fetches the user's team data when they click the 'Set' button.
@@ -391,50 +440,13 @@ def set_team_info(team_id_str: str, risk_level: str):
     gr.Info(f"🔄 Fetching data for Team {team_id}...")
 
     try:
-        # Picks are published per gameweek once its deadline passes, so read the latest
-        # deadline's picks but attach fixtures for the upcoming deadline.
-        picks_gw = utils.get_current_gw()
-        fixture_gw = utils.get_next_gw()
-        if not fixture_gw:
-            raise gr.Error("Could not connect to FPL API (No current Gameweek).")
-        if not picks_gw:
-            raise gr.Error("The season hasn't started yet: team picks are published after the GW1 deadline.")
-
-        # Fetch basic team info (Includes Next Match Logic from utils)
-        user_team = utils.get_user_team(team_id, picks_gw, fixture_gw)
-        if not user_team or not user_team.get("player_data"):
-            raise gr.Error(f"Team {team_id} not found or has no players.")
-
-        player_summaries = []
-        player_ids = []
-
-        for p in user_team["player_data"]:
-            player_ids.append(p['player_id'])
-
-            # --- Rich Context Injection ---
-            # Includes position (for legal swaps) and 'Next Match' to prevent hallucinations
-            summary = (
-                f"{p['name']} ({p.get('position', '?')}) | "
-                f"Sells: {fpl_optimizer.fmt_money(p['selling_price'])} | "
-                f"Next: {p.get('next_match', 'N/A')} | "
-                f"Form: {p.get('form', 0)} | "
-                f"xG: {p.get('xG', 0)} | "
-                f"xA: {p.get('xA', 0)}"
-            )
-            player_summaries.append(summary)
-
-        user_team_list = "\n".join(player_summaries)  # Pass this rich list to the LLM
-
-        # We need the FAISS service to get player context
-        faiss_service = FAISSService.get_instance()
-        user_context = FPLService.get_user_team_context(player_ids, faiss_service)
-
-        gr.Info(f"✅ Success! Loaded {len(player_ids)} players for Team {team_id}.")
-        return team_id, risk_level, user_team, user_team_list, user_context
-
+        user_team, user_team_list, user_context = load_team_state(team_id)
     except Exception as e:
         logger.error(f"Setup failed: {e}")
-        raise gr.Error(f"Error loading team: {str(e)}")
+        raise gr.Error(f"Error loading team: {e}")
+
+    gr.Info(f"✅ Success! Loaded {len(user_team['player_data'])} players for Team {team_id}.")
+    return team_id, risk_level, user_team, user_team_list, user_context
 
 
 # ------------------------------------------------------------------------------

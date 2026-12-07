@@ -25,3 +25,7 @@ fpl_rag.log
 .idea/
 .vscode/
 .DS_Store
+
+# Eval snapshots contain a manager's squad/rank; results are local
+evals/snapshots/
+evals/results/
