@@ -1,11 +1,13 @@
 import logging
 import pickle
 import sqlite3
-from typing import Any, Dict, Generator, List, Optional
+from typing import Any, Dict, Generator, Iterable, List, Optional
 
 import faiss
 import gradio as gr
 from mlx_lm import load, stream_generate
+from mlx_lm.generate import GenerationResponse
+from mlx_lm.sample_utils import make_sampler
 from sentence_transformers import SentenceTransformer
 
 import config
@@ -29,7 +31,7 @@ logger = logging.getLogger(__name__)
 
 class ModelService:
     """
-    Manages the Local LLM (Llama-3).
+    Manages the Local LLM (see config.MODEL_NAME).
     Uses the Singleton pattern to ensure we only load the heavy model once.
     """
     _instance = None
@@ -54,10 +56,15 @@ class ModelService:
             logger.critical(f"❌ Failed to load LLM: {e}")
             raise
 
-    def generate_stream(self, prompt: str, max_tokens: int = 1200) -> Generator[str, None, None]:
-        """Streams text generation token-by-token."""
-        for response in stream_generate(self.model, self.tokenizer, prompt=prompt, max_tokens=max_tokens):
-            yield response.text
+    def generate_stream(self, prompt: str,
+                        max_tokens: int = config.MAX_NEW_TOKENS) -> Generator[GenerationResponse, None, None]:
+        """
+        Streams generation step by step. Each response carries the new text plus
+        generation_tokens and finish_reason ('length' means the token budget ran out).
+        """
+        sampler = make_sampler(temp=config.TEMPERATURE, top_p=config.TOP_P)
+        yield from stream_generate(self.model, self.tokenizer, prompt=prompt, max_tokens=max_tokens,
+                                   sampler=sampler)
 
 
 class FAISSService:
@@ -305,60 +312,55 @@ def chat_logic(
     )
 
     # 8. Inference
+    # Compress each message's text, never the templated string: the template's trailing
+    # '<think>\n' and special-token layout must reach the model untouched.
+    for msg in prompt_messages:
+        msg["content"] = utils.compress_prompt(msg["content"])
     prompt_str = model_service.tokenizer.apply_chat_template(
         prompt_messages, add_generation_prompt=True, tokenize=False
     )
-    prompt_str = utils.compress_prompt(prompt_str)
 
     logger.info("🤖 Generating response...")
-    full_response = ""
+    yield from stream_answer(model_service.generate_stream(prompt_str), prompt_str)
 
-    # Smart "Thinking" Logic for DeepSeek models
-    is_thinking = True
+
+def stream_answer(responses: Iterable[GenerationResponse], prompt_str: str) -> Generator[str, None, None]:
+    """
+    Turns raw model output into what the chat UI shows: a progress line while the
+    model reasons, then only the answer after '</think>'. The reasoning is logged at
+    DEBUG level, never shown.
+    """
+    reasoning_filter = utils.ReasoningStreamFilter(
+        prompt_opens_think=prompt_str.rstrip().endswith(utils.THINK_OPEN)
+    )
+    answer = None
+    finish_reason = None
+    tokens = 0
 
     try:
-        for token in model_service.generate_stream(prompt_str):
-            full_response += token
-
-            # --- LOGIC: Handle DeepSeek's <think> blocks ---
-            if is_thinking:
-                # 1. Did we find the closing tag?
-                if "</think>" in full_response:
-                    is_thinking = False
-                    # Yield the answer immediately
-                    answer = full_response.split("</think>")[-1].strip()
-                    if answer: yield answer
-
-                # 2. FAILSAFE: Did the model forget the tag but start the answer?
-                # If we see standard Markdown headers or bold text, switch mode.
-                elif "**" in full_response or "###" in full_response or "📉" in full_response:
-                    is_thinking = False
-                    # Try to strip the thought if possible, otherwise just yield everything
-                    if "</think>" in full_response:
-                        yield full_response.split("</think>")[-1].strip()
-                    else:
-                        yield full_response
-
-                # 3. Buffer check: if text is huge and NO tag found, force yield
-                elif len(full_response) > 300 and "<think>" not in full_response:
-                    is_thinking = False
-                    yield full_response
-
-                # 4. Still thinking? Show loader.
-                else:
-                    yield "🧠 *Analyzing FPL stats & fixtures...*"
-
-            else:
-                # --- NORMAL STREAMING ---
-                # Just stream the answer clean
-                if "</think>" in full_response:
-                    yield full_response.split("</think>")[-1].strip()
-                else:
-                    yield full_response
-
+        for response in responses:
+            tokens = response.generation_tokens
+            finish_reason = response.finish_reason
+            answer = reasoning_filter.feed(response.text)
+            if answer is None:
+                yield f"🧠 *Analyzing FPL stats & fixtures... ({tokens} reasoning tokens)*"
+            elif answer:
+                yield answer
     except Exception as e:
         logger.error(f"❌ Generation Error: {e}")
         yield "⚠️ An error occurred during generation. Please check the logs."
+        return
+
+    logger.debug(f"💭 Model reasoning:\n{reasoning_filter.reasoning}")
+    logger.info(f"✅ Generated {tokens} tokens (finish: {finish_reason}).")
+
+    if reasoning_filter.still_thinking and finish_reason == "length":
+        yield ("⚠️ The model used its whole token budget reasoning and never reached an answer. "
+               "Try a narrower question, or raise `MAX_NEW_TOKENS` in config.py.")
+    elif not answer:
+        yield "⚠️ The model stopped without giving an answer. Please try again."
+    elif finish_reason == "length":
+        yield answer + "\n\n*⚠️ Answer cut off: token budget reached.*"
 
 
 # ------------------------------------------------------------------------------

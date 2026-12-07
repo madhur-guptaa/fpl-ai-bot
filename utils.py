@@ -303,8 +303,75 @@ def get_chip_strategy_advice(user_team_players: List[Dict], current_gw: int) -> 
 
 def compress_prompt(prompt: str) -> str:
     """
-    Clean and compress long text prompts to save tokens.
+    Trim redundant whitespace from message text to save tokens, while keeping the
+    structure the model relies on: paragraph breaks and list indentation survive.
+    Apply this to message contents, never to a chat-templated prompt (the template's
+    trailing '<think>\\n' and special-token spacing must stay intact).
     """
-    prompt = re.sub(r'\n\s*\n+', '\n', prompt)
-    prompt = re.sub(r'[ \t]+', ' ', prompt)
+    prompt = re.sub(r'\n[ \t]*\n(?:[ \t]*\n)+', '\n\n', prompt)  # 2+ blank lines -> 1
+    prompt = re.sub(r'(?<=\S)[ \t]{2,}', ' ', prompt)  # inner runs of spaces, not indentation
+    prompt = re.sub(r'[ \t]+\n', '\n', prompt)  # trailing spaces
     return prompt.strip()
+
+
+# ------------------------------------------------------------------------------
+# Reasoning-Model Output Filtering
+# ------------------------------------------------------------------------------
+
+THINK_OPEN = "<think>"
+THINK_CLOSE = "</think>"
+
+
+class ReasoningStreamFilter:
+    """
+    Separates a reasoning model's hidden chain of thought from its visible answer
+    while tokens stream in.
+
+    DeepSeek-R1 distill chat templates end the prompt with '<think>\\n', so the model's
+    output starts mid-thought and only ever emits the closing '</think>'. Other models
+    may emit '<think>' themselves, or not reason at all. Feed each text chunk to
+    `feed()`; it returns the answer text visible so far, or None while thinking.
+    """
+
+    def __init__(self, prompt_opens_think: bool):
+        # "thinking" | "answer" | "plain" (no reasoning block) | "undecided"
+        self.mode = "thinking" if prompt_opens_think else "undecided"
+        self.text = ""
+        self._answer_start = 0
+
+    @property
+    def reasoning(self) -> str:
+        """The chain of thought captured so far (empty for non-reasoning output)."""
+        if self.mode == "plain":
+            return ""
+        end = self.text.find(THINK_CLOSE)
+        thought = self.text if end == -1 else self.text[:end]
+        return thought.replace(THINK_OPEN, "", 1).strip()
+
+    @property
+    def still_thinking(self) -> bool:
+        return self.mode in ("thinking", "undecided")
+
+    def feed(self, chunk: str) -> Optional[str]:
+        self.text += chunk
+
+        if self.mode == "undecided":
+            head = self.text.lstrip()
+            if head.startswith(THINK_OPEN):
+                self.mode = "thinking"
+            elif THINK_OPEN.startswith(head):
+                return None  # could still be a partial '<think>' tag; wait for more
+            else:
+                self.mode = "plain"
+
+        if self.mode == "plain":
+            return self.text
+
+        if self.mode == "thinking":
+            end = self.text.find(THINK_CLOSE)
+            if end == -1:
+                return None
+            self.mode = "answer"
+            self._answer_start = end + len(THINK_CLOSE)
+
+        return self.text[self._answer_start:].lstrip()

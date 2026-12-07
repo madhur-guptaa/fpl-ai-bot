@@ -34,6 +34,13 @@ POSITION_MAP = {1: "GK", 2: "DEF", 3: "MID", 4: "FWD"}
 # Option B: mlx-community/DeepSeek-R1-Distill-Llama-8B-4bit (Current Selection)
 MODEL_NAME = "mlx-community/DeepSeek-R1-Distill-Llama-8B-4bit"
 
+# Generation settings. R1 distills spend hundreds to a few thousand tokens reasoning
+# before answering, so the budget must cover thought + answer. DeepSeek recommends
+# temperature 0.5-0.7 (0.6) and top_p 0.95; greedy decoding tends to loop endlessly.
+MAX_NEW_TOKENS = 4096
+TEMPERATURE = 0.6
+TOP_P = 0.95
+
 # Sentence-transformer model for semantic embeddings
 # 'all-MiniLM-L6-v2' is chosen for its balance of speed and accuracy
 EMBEDDING_MODEL_NAME = "all-MiniLM-L6-v2"
