@@ -46,10 +46,12 @@ def generate(model_service, prompt_str: str) -> checks.Generation:
 
 
 def run_eval(snapshot_dir: str, model_name: Optional[str] = None, repeats: int = 1,
-             case_filter: Optional[str] = None) -> Dict[str, Any]:
+             case_filter: Optional[str] = None, thinking: Optional[bool] = None) -> Dict[str, Any]:
     snap = load_snapshot(snapshot_dir)  # must precede service creation: repoints config paths
     if model_name:
         config.MODEL_NAME = model_name
+    if thinking is not None:
+        config.ENABLE_THINKING = thinking
 
     import fpl_assistant  # after config is repointed
 
@@ -83,11 +85,11 @@ def run_eval(snapshot_dir: str, model_name: Optional[str] = None, repeats: int =
             })
 
     return {
-        "model": config.MODEL_NAME,
+        "model": config.MODEL_NAME + ("" if config.ENABLE_THINKING is not False else " (no thinking)"),
         "snapshot": Path(snapshot_dir).name,
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "settings": {"max_new_tokens": config.MAX_NEW_TOKENS, "temperature": config.TEMPERATURE,
-                     "top_p": config.TOP_P, "repeats": repeats},
+                     "top_p": config.TOP_P, "repeats": repeats, "enable_thinking": config.ENABLE_THINKING},
         "runs": runs,
     }
 
@@ -98,13 +100,17 @@ def main():
     parser.add_argument("--model", help=f"MLX model to evaluate (default: {config.MODEL_NAME})")
     parser.add_argument("--repeats", type=int, default=1, help="Runs per case; sampling varies, 3+ is steadier")
     parser.add_argument("--cases", help="Only run cases whose id contains this text")
+    parser.add_argument("--no-thinking", action="store_true",
+                        help="Switch reasoning off via the chat template (hybrid models like Qwen3.x)")
     args = parser.parse_args()
 
-    results = run_eval(args.snapshot, args.model, args.repeats, args.cases)
+    results = run_eval(args.snapshot, args.model, args.repeats, args.cases,
+                       thinking=False if args.no_thinking else None)
 
     RESULTS_ROOT.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    out = RESULTS_ROOT / f"{results['snapshot']}__{results['model'].split('/')[-1]}__{stamp}.json"
+    slug = results["model"].split("/")[-1].replace(" (no thinking)", "-nothink")
+    out = RESULTS_ROOT / f"{results['snapshot']}__{slug}__{stamp}.json"
     out.write_text(json.dumps(results, indent=2, ensure_ascii=False))
 
     report.print_comparison([report.summarize(results)])

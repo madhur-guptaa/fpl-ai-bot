@@ -17,10 +17,11 @@ DEFAULT_HORIZON = 3
 # Scales a player's per-match points rate by fixture difficulty (FPL FDR 1-5).
 DIFFICULTY_MULTIPLIER = {1: 1.25, 2: 1.1, 3: 1.0, 4: 0.85, 5: 0.7}
 
-# Chance a player features in gameweeks AFTER the next one, by FPL status code.
-# (The next gameweek uses FPL's ep_next, which already accounts for availability.)
-# a=available, d=doubtful, i=injured, s=suspended, u=unavailable/left, n=ineligible (e.g. loan)
-AVAILABILITY = {"a": 1.0, "d": 0.75, "i": 0.5, "s": 0.5}
+# Chance a player features, by FPL status code:
+# a=available, d=doubtful, i=injured, s=suspended, u=unavailable/left, n=ineligible (e.g. loan).
+# Next gameweek: injured/suspended players are out. Later gameweeks: they may be back.
+AVAILABILITY_NEXT_GW = {"a": 1.0, "d": 0.5}
+AVAILABILITY_LATER = {"a": 1.0, "d": 0.75, "i": 0.5, "s": 0.5}
 
 
 def to_tenths(price_m: float) -> int:
@@ -58,23 +59,25 @@ def _team_fixture_multipliers(fixtures_df: pd.DataFrame, gameweek: int) -> Dict[
 def project_points(players_df: pd.DataFrame, fixtures_df: pd.DataFrame, next_gw: int,
                    horizon: int = DEFAULT_HORIZON) -> pd.Series:
     """
-    Expected points per player over `horizon` gameweeks starting at `next_gw`.
+    Projected points per player over `horizon` gameweeks starting at `next_gw`:
+    per-match rate x fixture difficulty multiplier per match x availability, summed.
 
-    - next_gw: FPL's own ep_next (accounts for fixture, availability, blanks/doubles).
-    - later gameweeks: per-match rate (mean of form and points-per-game) x fixture
-      difficulty multiplier per match x availability.
+    The rate is the mean of form (last 30 days) and points-per-game (season), which
+    damps short hot streaks. FPL's ep_next is not used: in the live API it equals form
+    for almost every player, so it carries no fixture information.
+    Blanks score 0 and double gameweeks count both matches.
 
     Returns a Series indexed by player_id.
     """
     df = players_df.set_index("player_id")
-    ep_next = pd.to_numeric(df["ep_next"], errors="coerce").fillna(0.0)
     form = pd.to_numeric(df["form"], errors="coerce").fillna(0.0)
     ppg = pd.to_numeric(df["points_per_game"], errors="coerce").fillna(0.0)
     rate = (form + ppg) / 2
-    availability = df["status"].map(AVAILABILITY).fillna(0.0)
 
-    total = ep_next.copy()
-    for gw in range(next_gw + 1, next_gw + horizon):
+    total = pd.Series(0.0, index=df.index)
+    for gw in range(next_gw, next_gw + horizon):
+        availability_map = AVAILABILITY_NEXT_GW if gw == next_gw else AVAILABILITY_LATER
+        availability = df["status"].map(availability_map).fillna(0.0)
         multipliers = _team_fixture_multipliers(fixtures_df, gw)
         total += rate * availability * df["team_id"].map(multipliers).fillna(0.0)
     return total.round(1)
@@ -152,11 +155,10 @@ def suggest_transfers(squad: pd.DataFrame, players_df: pd.DataFrame, projections
     return suggestions[:top_n]
 
 
-def suggest_captains(squad: pd.DataFrame, players_df: pd.DataFrame, top_n: int = 2) -> pd.DataFrame:
-    """Squad players ranked by FPL's expected points for the next gameweek."""
-    ep = pd.to_numeric(players_df.set_index("player_id")["ep_next"], errors="coerce").fillna(0.0)
-    ranked = squad.assign(ep_next=squad["player_id"].map(ep).fillna(0.0))
-    return ranked.nlargest(top_n, "ep_next")[["player_id", "name", "position", "ep_next"]]
+def suggest_captains(squad: pd.DataFrame, next_gw_points: pd.Series, top_n: int = 2) -> pd.DataFrame:
+    """Squad players ranked by projected points for the next gameweek (project_points, horizon=1)."""
+    ranked = squad.assign(next_gw_points=squad["player_id"].map(next_gw_points).fillna(0.0))
+    return ranked.nlargest(top_n, "next_gw_points")[["player_id", "name", "position", "next_gw_points"]]
 
 
 def format_recommendations(suggestions: List[TransferSuggestion], captains: pd.DataFrame, bank: int,
@@ -165,7 +167,7 @@ def format_recommendations(suggestions: List[TransferSuggestion], captains: pd.D
     """Render the computed recommendations as a prompt section the LLM must stick to."""
     lines = [
         f"Projected points cover GW{next_gw}-GW{next_gw + horizon - 1} "
-        f"(FPL expected points for GW{next_gw}, form x fixture difficulty after).",
+        f"(average of form and points-per-game, scaled by fixture difficulty and availability).",
         f"Bank: {fmt_money(bank)}. Assumes one free transfer; each extra transfer costs 4 points.",
     ]
     if prices_estimated:
@@ -183,7 +185,8 @@ def format_recommendations(suggestions: List[TransferSuggestion], captains: pd.D
         lines.append("No affordable transfer improves the projected points. Recommend rolling the transfer.")
 
     if not captains.empty:
-        picks = [f"{r['name']} ({r['position']}, {r['ep_next']:.1f} expected pts)" for _, r in captains.iterrows()]
+        picks = [f"{r['name']} ({r['position']}, {r['next_gw_points']:.1f} projected pts in GW{next_gw})"
+                 for _, r in captains.iterrows()]
         lines.append(f"Captain: {picks[0]}" + (f". Vice-captain: {picks[1]}" if len(picks) > 1 else "") + ".")
 
     return "\n".join(lines)

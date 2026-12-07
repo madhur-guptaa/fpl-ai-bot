@@ -41,6 +41,10 @@ MAX_NEW_TOKENS = 4096
 TEMPERATURE = 0.6
 TOP_P = 0.95
 
+# Hybrid models (Qwen3.x, Gemma 4) can switch reasoning on/off through their chat
+# template. None keeps the template's default; templates without the switch ignore it.
+ENABLE_THINKING = None
+
 # Sentence-transformer model for semantic embeddings
 # 'all-MiniLM-L6-v2' is chosen for its balance of speed and accuracy
 EMBEDDING_MODEL_NAME = "all-MiniLM-L6-v2"

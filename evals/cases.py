@@ -49,7 +49,8 @@ def build_cases(snap: Snapshot) -> List[Case]:
     squad = [p for p in snap.user_team["player_data"] if _opponent(p.get("next_match"))]
     by_price = sorted(squad, key=lambda p: (-p["price"], p["name"]))
     by_form = sorted(squad, key=lambda p: (-float(p.get("form") or 0), p["name"]))
-    defender = next((p for p in by_price if p["position"] in ("DEF", "GK")), by_price[-1])
+    attacker = next(p for p in by_price if p["position"] in ("MID", "FWD"))
+    defender = next(p for p in by_price if p["position"] in ("DEF", "GK"))
 
     cases = [
         Case("advice_transfers", "Help me with transfers this week.", "advice", "player_advice"),
@@ -58,7 +59,7 @@ def build_cases(snap: Snapshot) -> List[Case]:
         Case("abstain_weather", "What will the weather be like at the stadium on Saturday?", "abstain"),
     ]
 
-    for p in (by_price[0], defender):
+    for p in (attacker, defender):
         cases.append(Case(
             f"lookup_next_{p['player_id']}",
             f"Who does {p['name']} play next, and is it a hard game?",

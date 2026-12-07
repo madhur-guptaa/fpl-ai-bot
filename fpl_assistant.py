@@ -65,7 +65,9 @@ class ModelService:
         templated string: the template's trailing '<think>\n' and special tokens must stay intact.
         """
         compressed = [{**m, "content": utils.compress_prompt(m["content"])} for m in messages]
-        return self.tokenizer.apply_chat_template(compressed, add_generation_prompt=True, tokenize=False)
+        template_kwargs = {} if config.ENABLE_THINKING is None else {"enable_thinking": config.ENABLE_THINKING}
+        return self.tokenizer.apply_chat_template(compressed, add_generation_prompt=True, tokenize=False,
+                                                  **template_kwargs)
 
     def generate_stream(self, prompt: str,
                         max_tokens: int = config.MAX_NEW_TOKENS) -> Generator[GenerationResponse, None, None]:
@@ -157,7 +159,7 @@ class FPLService:
             return "No squad loaded.", [], []
 
         players_df = pd.read_sql_query(
-            "SELECT player_id, name, team_id, position, price, status, form, points_per_game, ep_next FROM players",
+            "SELECT player_id, name, team_id, position, price, status, form, points_per_game FROM players",
             conn)
         fixtures_df = pd.read_sql_query("SELECT * FROM fixtures", conn)
         team_names = dict(conn.execute("SELECT team_id, name FROM teams").fetchall())
@@ -167,7 +169,8 @@ class FPLService:
         bank = int(user_team.get("bank", 0))
 
         suggestions = fpl_optimizer.suggest_transfers(squad, players_df, projections, bank, team_names)
-        captains = fpl_optimizer.suggest_captains(squad, players_df)
+        captains = fpl_optimizer.suggest_captains(
+            squad, fpl_optimizer.project_points(players_df, fixtures_df, next_gw, horizon=1))
         summary = fpl_optimizer.format_recommendations(
             suggestions, captains, bank, next_gw, prices_estimated=user_team.get("prices_estimated", False))
         logger.info(f"🎯 Computed transfers: {[(s.out_name, s.in_name, s.gain) for s in suggestions]}")
