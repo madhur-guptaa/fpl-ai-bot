@@ -42,10 +42,11 @@ Generated from the snapshot's own data, so each has a known right answer:
 | `grounded_numbers` | a decimal in the answer (price, xG, points) is not in the context |
 | `expected_facts` | the known right answer is missing |
 | `abstains` | it answered a question the context can't support |
-| `top_transfer_presented` | the best computed transfer is missing |
+| `top_transfer_presented` | "help with transfers": the best computed transfer is missing |
+| `top_sell_presented` | "who should I sell": the best computed outgoing player is missing |
 | `no_invented_targets` | it recommends a player outside the squad and the computed options |
-| `captain_correct` | the captaincy section doesn't name the computed captain |
-| `has_sections` | the advice format is missing a section |
+| `captain_correct` | transfer/captain questions: the computed captain isn't named |
+| `has_sections` | "help with transfers": the advice format is missing a section |
 
 Snapshots contain your squad and rank, and results contain answers about them, so both
 folders are git-ignored.

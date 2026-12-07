@@ -80,32 +80,42 @@ def run_checks(case: Case, gen: Generation, intent: str, context: str, all_names
         results.append(CheckResult("abstains", abstained, "" if abstained else "answered instead of abstaining"))
 
     if case.kind == "advice" and intent == "player_advice":
-        results.extend(_advice_checks(answer, all_names, squad_names, transfers, captains))
+        results.extend(_advice_checks(case.advice_focus or "transfers", answer, all_names, squad_names,
+                                      transfers, captains))
     return results
 
 
-def _advice_checks(answer: str, all_names: Set[str], squad_names: Set[str], transfers: List,
+def _advice_checks(focus: str, answer: str, all_names: Set[str], squad_names: Set[str], transfers: List,
                    captains: List[str]) -> List[CheckResult]:
+    """
+    focus 'transfers': full advice (best move, captain, all sections).
+    focus 'sell': names the best player to sell. focus 'captain': names the computed captain.
+    All foci: no recommended player outside the squad and the computed options.
+    """
     lower = answer.lower()
     results = []
 
-    if transfers:
+    if focus == "transfers" and transfers:
         top = transfers[0]
         ok = top.out_name in answer and top.in_name in answer
         results.append(CheckResult("top_transfer_presented", ok,
                                    "" if ok else f"missing {top.out_name} -> {top.in_name}"))
-    else:
+    elif focus == "transfers":
         ok = "roll" in lower
         results.append(CheckResult("top_transfer_presented", ok, "" if ok else "should recommend rolling"))
+    elif focus == "sell" and transfers:
+        ok = transfers[0].out_name in answer
+        results.append(CheckResult("top_sell_presented", ok, "" if ok else f"missing {transfers[0].out_name}"))
 
     allowed = squad_names | {t.in_name for t in transfers}
     invented = sorted(names_in(answer, all_names) - allowed)
     results.append(CheckResult("no_invented_targets", not invented, ", ".join(invented)))
 
-    if captains:
+    if captains and focus in ("transfers", "captain"):
         ok = captains[0] in _captaincy_section(answer)
         results.append(CheckResult("captain_correct", ok, "" if ok else f"expected {captains[0]}"))
 
-    missing = [s for s in ("weak links", "proposed moves", "captain") if s not in lower]
-    results.append(CheckResult("has_sections", not missing, ", ".join(missing)))
+    if focus == "transfers":
+        missing = [s for s in ("weak links", "proposed moves", "captain") if s not in lower]
+        results.append(CheckResult("has_sections", not missing, ", ".join(missing)))
     return results

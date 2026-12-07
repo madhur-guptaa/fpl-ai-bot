@@ -14,7 +14,7 @@ from rich.console import Console
 from rich.table import Table
 
 CHECK_ORDER = ["completed", "routed_correctly", "grounded_names", "grounded_numbers", "expected_facts",
-               "abstains", "top_transfer_presented", "no_invented_targets", "captain_correct", "has_sections"]
+               "abstains", "top_transfer_presented", "top_sell_presented", "no_invented_targets", "captain_correct", "has_sections"]
 
 
 def summarize(results: Dict[str, Any]) -> Dict[str, Any]:

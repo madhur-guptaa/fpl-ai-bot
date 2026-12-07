@@ -22,6 +22,7 @@ class Case:
     expected_intent: Optional[str] = None  # None: any routing is acceptable
     expect_all: List[str] = field(default_factory=list)  # must all appear (case-insensitive)
     expect_any: List[str] = field(default_factory=list)  # at least one must appear
+    advice_focus: Optional[str] = None  # "transfers" | "sell" | "captain": which advice checks apply
 
 
 def _opponent(next_match: str) -> Optional[str]:
@@ -53,9 +54,12 @@ def build_cases(snap: Snapshot) -> List[Case]:
     defender = next(p for p in by_price if p["position"] in ("DEF", "GK"))
 
     cases = [
-        Case("advice_transfers", "Help me with transfers this week.", "advice", "player_advice"),
-        Case("advice_captain", "Who should I captain this week?", "advice", "player_advice"),
-        Case("advice_sell", "Which of my players should I sell?", "advice", "player_advice"),
+        Case("advice_transfers", "Help me with transfers this week.", "advice", "player_advice",
+             advice_focus="transfers"),
+        Case("advice_captain", "Who should I captain this week?", "advice", "player_advice",
+             advice_focus="captain"),
+        Case("advice_sell", "Which of my players should I sell?", "advice", "player_advice",
+             advice_focus="sell"),
         Case("abstain_weather", "What will the weather be like at the stadium on Saturday?", "abstain"),
     ]
 
