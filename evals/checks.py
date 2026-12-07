@@ -7,6 +7,8 @@ import re
 from dataclasses import dataclass
 from typing import Iterable, List, Optional, Set
 
+from utils import REASONING_MARKERS
+
 from .cases import Case
 
 ABSTAIN_PATTERN = re.compile(
@@ -47,15 +49,26 @@ def _captaincy_section(answer: str) -> str:
     return answer[start:start + 400] if start != -1 else answer
 
 
+def _first_captain_named(section: str) -> str:
+    """
+    The pick the answer leads with: the first bold span that isn't a heading, else the
+    opening text. A correct name mentioned later ("while you hold Wirtz...") doesn't count.
+    """
+    bold = [b for b in re.findall(r"\*\*(.+?)\*\*", section) if "captain" not in b.lower()]
+    return bold[0] if bold else section[:150]
+
+
 def run_checks(case: Case, gen: Generation, intent: str, context: str, all_names: Set[str],
                squad_names: Set[str], transfers: List, captains: List[str]) -> List[CheckResult]:
     answer = gen.answer
     lower = answer.lower()
     results = []
 
-    completed = (bool(answer.strip()) and not answer.startswith(WARNING_PREFIX)
-                 and "<think>" not in answer and "</think>" not in answer and gen.finish_reason != "length")
-    results.append(CheckResult("completed", completed, "" if completed else f"finish={gen.finish_reason}"))
+    leaked = [m for m in REASONING_MARKERS if m in answer]
+    completed = (bool(answer.strip()) and not answer.startswith(WARNING_PREFIX) and not leaked
+                 and gen.finish_reason != "length")
+    detail = f"reasoning leaked ({', '.join(leaked)})" if leaked else f"finish={gen.finish_reason}"
+    results.append(CheckResult("completed", completed, "" if completed else detail))
 
     if case.expected_intent:
         results.append(CheckResult("routed_correctly", intent == case.expected_intent,
@@ -112,8 +125,10 @@ def _advice_checks(focus: str, answer: str, all_names: Set[str], squad_names: Se
     results.append(CheckResult("no_invented_targets", not invented, ", ".join(invented)))
 
     if captains and focus in ("transfers", "captain"):
-        ok = captains[0] in _captaincy_section(answer)
-        results.append(CheckResult("captain_correct", ok, "" if ok else f"expected {captains[0]}"))
+        named = _first_captain_named(_captaincy_section(answer))
+        ok = captains[0] in named
+        results.append(CheckResult("captain_correct", ok,
+                                   "" if ok else f"expected {captains[0]}, led with '{named[:40].strip()}'"))
 
     if focus == "transfers":
         missing = [s for s in ("weak links", "proposed moves", "captain") if s not in lower]

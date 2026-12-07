@@ -358,9 +358,7 @@ def stream_answer(responses: Iterable[GenerationResponse], prompt_str: str) -> G
     model reasons, then only the answer after '</think>'. The reasoning is logged at
     DEBUG level, never shown.
     """
-    reasoning_filter = utils.ReasoningStreamFilter(
-        prompt_opens_think=prompt_str.rstrip().endswith(utils.THINK_OPEN)
-    )
+    reasoning_filter = utils.ReasoningStreamFilter(prompt_str)
     answer = None
     finish_reason = None
     tokens = 0

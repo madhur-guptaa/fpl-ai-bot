@@ -313,8 +313,14 @@ def compress_prompt(prompt: str) -> str:
 # Reasoning-Model Output Filtering
 # ------------------------------------------------------------------------------
 
-THINK_OPEN = "<think>"
-THINK_CLOSE = "</think>"
+# (opening, closing) markers of a reasoning block, per model family.
+# DeepSeek-R1 / Qwen3.x: <think>...</think>. Gemma 4: <|channel>thought...<channel|>
+# (Gemma opens a thought channel even with thinking switched off in its template).
+REASONING_TAGS = (
+    ("<think>", "</think>"),
+    ("<|channel>thought", "<channel|>"),
+)
+REASONING_MARKERS = tuple(tag for pair in REASONING_TAGS for tag in pair) + ("<|channel>",)
 
 
 class ReasoningStreamFilter:
@@ -322,26 +328,36 @@ class ReasoningStreamFilter:
     Separates a reasoning model's hidden chain of thought from its visible answer
     while tokens stream in.
 
-    DeepSeek-R1 distill chat templates end the prompt with '<think>\\n', so the model's
-    output starts mid-thought and only ever emits the closing '</think>'. Other models
-    may emit '<think>' themselves, or not reason at all. Feed each text chunk to
-    `feed()`; it returns the answer text visible so far, or None while thinking.
+    Some chat templates open the reasoning block in the prompt itself (DeepSeek-R1 and
+    Qwen3.x end it with '<think>\n'), so the output only ever contains the closing tag.
+    Others let the model open it (Gemma 4's '<|channel>thought'), and some models don't
+    reason at all. Pass the rendered prompt; feed each text chunk to `feed()`, which
+    returns the answer text visible so far, or None while the model is reasoning.
     """
 
-    def __init__(self, prompt_opens_think: bool):
+    def __init__(self, prompt: str = ""):
         # "thinking" | "answer" | "plain" (no reasoning block) | "undecided"
-        self.mode = "thinking" if prompt_opens_think else "undecided"
+        self.mode = "undecided"
+        self.close_tag: Optional[str] = None
         self.text = ""
         self._answer_start = 0
+
+        prompt_tail = prompt.rstrip()
+        for open_tag, close_tag in REASONING_TAGS:
+            if prompt_tail.endswith(open_tag):
+                self.mode, self.close_tag = "thinking", close_tag
+                break
 
     @property
     def reasoning(self) -> str:
         """The chain of thought captured so far (empty for non-reasoning output)."""
-        if self.mode == "plain":
+        if self.mode == "plain" or self.close_tag is None:
             return ""
-        end = self.text.find(THINK_CLOSE)
+        end = self.text.find(self.close_tag)
         thought = self.text if end == -1 else self.text[:end]
-        return thought.replace(THINK_OPEN, "", 1).strip()
+        for open_tag, _ in REASONING_TAGS:
+            thought = thought.replace(open_tag, "", 1)
+        return thought.strip()
 
     @property
     def still_thinking(self) -> bool:
@@ -352,10 +368,11 @@ class ReasoningStreamFilter:
 
         if self.mode == "undecided":
             head = self.text.lstrip()
-            if head.startswith(THINK_OPEN):
-                self.mode = "thinking"
-            elif THINK_OPEN.startswith(head):
-                return None  # could still be a partial '<think>' tag; wait for more
+            opened = next((pair for pair in REASONING_TAGS if head.startswith(pair[0])), None)
+            if opened:
+                self.mode, self.close_tag = "thinking", opened[1]
+            elif any(open_tag.startswith(head) for open_tag, _ in REASONING_TAGS):
+                return None  # could still be a partial opening tag; wait for more
             else:
                 self.mode = "plain"
 
@@ -363,10 +380,10 @@ class ReasoningStreamFilter:
             return self.text
 
         if self.mode == "thinking":
-            end = self.text.find(THINK_CLOSE)
+            end = self.text.find(self.close_tag)
             if end == -1:
                 return None
             self.mode = "answer"
-            self._answer_start = end + len(THINK_CLOSE)
+            self._answer_start = end + len(self.close_tag)
 
         return self.text[self._answer_start:].lstrip()
