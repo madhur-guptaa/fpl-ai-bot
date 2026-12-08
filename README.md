@@ -112,6 +112,22 @@ python -m evals.report evals/results/gw15__*.json --failures
 See [`evals/README.md`](evals/README.md) for the cases and checks. Snapshots and results contain your
 squad, so they are git-ignored.
 
+### Results so far
+
+GW15, one squad, 9 questions × 3 runs per model, 4,096-token budget, M5 Pro 24 GB on mains power:
+
+| Model | All checks passed | Ran out of tokens | Numbers grounded | Median s / answer | Tokens/s |
+|---|---|---|---|---|---|
+| **DeepSeek-R1-Distill-Llama-8B** (default) | **89%** | 0 / 27 | 96% | 10.3 | 41 |
+| Gemma-4-26B-A4B | 85% | 4 / 27 | 100% | 15.0 | 60 |
+| Qwen3.5-9B, thinking off | 78% | 0 / 27 | 81% | 9.8 | 34 |
+| Qwen3.5-9B, thinking on | 33% | 18 / 27 | 100% | 81.1 | 49 |
+
+R1 stays the default. Gemma is the most accurate when it finishes, but its reasoning can overrun
+the budget, and at 15 GB it runs out of GPU memory on a 24 GB Mac with other apps open. Qwen3.5
+with thinking off invents numbers; with thinking on it rarely finishes. One squad and one gameweek
+is a small sample: treat a few points' difference as noise.
+
 ## 🗂️ Project structure
 
 | File | Purpose |

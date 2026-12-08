@@ -20,6 +20,18 @@ python -m evals.report evals/results/gw15__*.json --failures
 Use `--cases advice` to run a subset while iterating. Sampling is random (temperature
 0.6), so use `--repeats 3` or more before trusting a difference between models.
 
+Other flags: `--no-thinking` switches reasoning off on hybrid models (Qwen3.x), `--max-tokens N`
+overrides `MAX_NEW_TOKENS` for long reasoners (Gemma 4), and `--rescore results/*.json` re-checks
+saved answers after you change the checks, without loading a model.
+
+Run on mains power with heavy apps closed, one model at a time. On battery, macOS Low Power
+Mode throttles the GPU (a 5-minute R1 run took over 2 hours), and large models such as
+Gemma-4-26B hit Metal out-of-memory errors when other apps hold RAM. Either way the
+timings stop being comparable.
+
+Snapshot more than one squad (e.g. a friend's, or the overall leader's from
+`/api/leagues-classic/314/standings/`) so a result doesn't hinge on one set of players.
+
 ## Cases
 
 Generated from the snapshot's own data, so each has a known right answer:
