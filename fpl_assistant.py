@@ -70,13 +70,14 @@ class ModelService:
                                                   **template_kwargs)
 
     def generate_stream(self, prompt: str,
-                        max_tokens: int = config.MAX_NEW_TOKENS) -> Generator[GenerationResponse, None, None]:
+                        max_tokens: Optional[int] = None) -> Generator[GenerationResponse, None, None]:
         """
         Streams generation step by step. Each response carries the new text plus
         generation_tokens and finish_reason ('length' means the token budget ran out).
         """
         sampler = make_sampler(temp=config.TEMPERATURE, top_p=config.TOP_P)
-        yield from stream_generate(self.model, self.tokenizer, prompt=prompt, max_tokens=max_tokens,
+        yield from stream_generate(self.model, self.tokenizer, prompt=prompt,
+                                   max_tokens=max_tokens or config.MAX_NEW_TOKENS,
                                    sampler=sampler)
 
 

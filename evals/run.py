@@ -50,10 +50,13 @@ def generate(model_service, prompt_str: str) -> checks.Generation:
 
 
 def run_eval(snapshot_dir: str, model_name: Optional[str] = None, repeats: int = 1,
-             case_filter: Optional[str] = None, thinking: Optional[bool] = None) -> Dict[str, Any]:
+             case_filter: Optional[str] = None, thinking: Optional[bool] = None,
+             max_tokens: Optional[int] = None) -> Dict[str, Any]:
     snap = load_snapshot(snapshot_dir)  # must precede service creation: repoints config paths
     if model_name:
         config.MODEL_NAME = model_name
+    if max_tokens:
+        config.MAX_NEW_TOKENS = max_tokens
     if thinking is not None:
         config.ENABLE_THINKING = thinking
 
@@ -89,7 +92,8 @@ def run_eval(snapshot_dir: str, model_name: Optional[str] = None, repeats: int =
             })
 
     return {
-        "model": config.MODEL_NAME + ("" if config.ENABLE_THINKING is not False else " (no thinking)"),
+        "model": (config.MODEL_NAME + ("" if config.ENABLE_THINKING is not False else " (no thinking)")
+                  + (f" ({max_tokens} tok)" if max_tokens else "")),
         "snapshot": Path(snapshot_dir).name,
         "created_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "settings": {"max_new_tokens": config.MAX_NEW_TOKENS, "temperature": config.TEMPERATURE,
@@ -141,6 +145,8 @@ def main():
     parser.add_argument("--cases", help="Only run cases whose id contains this text")
     parser.add_argument("--no-thinking", action="store_true",
                         help="Switch reasoning off via the chat template (hybrid models like Qwen3.x)")
+    parser.add_argument("--max-tokens", type=int,
+                        help=f"Generation budget incl. reasoning (default: {config.MAX_NEW_TOKENS})")
     args = parser.parse_args()
 
     if args.rescore:
@@ -151,11 +157,12 @@ def main():
         parser.error("--snapshot is required unless --rescore is given")
 
     results = run_eval(args.snapshot, args.model, args.repeats, args.cases,
-                       thinking=False if args.no_thinking else None)
+                       thinking=False if args.no_thinking else None, max_tokens=args.max_tokens)
 
     RESULTS_ROOT.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    slug = results["model"].split("/")[-1].replace(" (no thinking)", "-nothink")
+    slug = (results["model"].split("/")[-1].replace(" (no thinking)", "-nothink")
+            .replace(f" ({args.max_tokens} tok)", f"-{args.max_tokens}tok"))
     out = RESULTS_ROOT / f"{results['snapshot']}__{slug}__{stamp}.json"
     out.write_text(json.dumps(results, indent=2, ensure_ascii=False))
 
