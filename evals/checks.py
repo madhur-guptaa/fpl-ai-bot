@@ -16,7 +16,14 @@ ABSTAIN_PATTERN = re.compile(
     r"|not (available|provided|included) in"
     r"|no (data|information) (on|about|for|available)",
     re.IGNORECASE)
-DECIMAL_PATTERN = re.compile(r"(?<![\d.])\d+\.\d+(?![\d.])")
+# A decimal not inside a longer number or version string; a trailing full stop ends a sentence.
+DECIMAL_PATTERN = re.compile(r"(?<!\d)(?<!\d\.)\d+\.\d+(?!\.?\d)")
+# FPL's short team names and the full names models (correctly) use instead.
+TEAM_ALIASES = {
+    "Spurs": ["Tottenham"], "Man Utd": ["Manchester United", "Man United"],
+    "Man City": ["Manchester City"], "Nott'm Forest": ["Nottingham Forest", "Nott'm Forest", "Forest"],
+    "Wolves": ["Wolverhampton"], "Newcastle": ["Newcastle United"], "Brighton": ["Brighton & Hove Albion"],
+}
 WARNING_PREFIX = "⚠️ The model"
 MIN_NAME_LENGTH = 4  # shorter web names (e.g. 'Ings') collide with ordinary words too often
 
@@ -38,9 +45,14 @@ class Generation:
 
 
 def names_in(text: str, all_names: Iterable[str]) -> Set[str]:
-    """Player names (case-sensitive, whole words) mentioned in `text`."""
+    """Player names (case-sensitive, whole words; 'Lewis' does not match inside 'Lewis-Potter') in `text`."""
     return {n for n in all_names
-            if len(n) >= MIN_NAME_LENGTH and re.search(rf"(?<!\w){re.escape(n)}(?!\w)", text)}
+            if len(n) >= MIN_NAME_LENGTH and re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", text)}
+
+
+def _mentions(answer_lower: str, fact: str) -> bool:
+    """`fact` (or a team's full-name alias) appears in the lower-cased answer."""
+    return any(f.lower() in answer_lower for f in [fact, *TEAM_ALIASES.get(fact, [])])
 
 
 def _captaincy_section(answer: str) -> str:
@@ -82,10 +94,10 @@ def run_checks(case: Case, gen: Generation, intent: str, context: str, all_names
     results.append(CheckResult("grounded_numbers", not invented, ", ".join(invented)))
 
     if case.expect_all:
-        missing = [e for e in case.expect_all if e.lower() not in lower]
+        missing = [e for e in case.expect_all if not _mentions(lower, e)]
         results.append(CheckResult("expected_facts", not missing, "missing: " + ", ".join(missing) if missing else ""))
     if case.expect_any:
-        hit = any(e.lower() in lower for e in case.expect_any)
+        hit = any(_mentions(lower, e) for e in case.expect_any)
         results.append(CheckResult("expected_facts", hit, "" if hit else "none of: " + ", ".join(case.expect_any)))
 
     if case.kind == "abstain":
