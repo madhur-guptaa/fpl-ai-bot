@@ -131,8 +131,8 @@ your squad before GW15 and GW16, and the overall leader's squad before GW15.
 
 | Model | All checks passed | Ran out of tokens | Numbers grounded | Advice answer, median | Lookup, median |
 |---|---|---|---|---|---|
-| **DeepSeek-R1-Distill-Llama-8B** (default) | 93% | 0 / 54 | 96% | **24 s** | 9 s |
-| Gemma-4-26B-A4B, 8,192-token budget | **98%** | 1 / 54 | **100%** | 84 s | 7 s |
+| **DeepSeek-R1-Distill-Llama-8B** (default) | 93% | 0 / 54 | 96% | **19 s** | 8 s |
+| Gemma-4-26B-A4B, 8,192-token budget | **98%** | 1 / 54 | **100%** | 83 s | 8 s |
 
 **Wider field** (GW15, your squad, 4,096-token budget, earlier planner):
 
