@@ -7,7 +7,7 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.prompt import Prompt
 
-from fpl_bot import config, assistant
+from fpl_bot import config
 from fpl_bot.pipeline import vector_db, api, historical_data, historical_summary
 
 console = Console()
@@ -75,7 +75,11 @@ def run_knowledge_build():
 def launch_assistant():
     console.print("\n[bold cyan]🤖 Step 3: Launching AI Assistant UI...[/bold cyan]")
     try:
-        # We need to ensure assets are loaded before UI launch
+        # Imported here, not at the top: the ETL's download workers re-import this module,
+        # and each would otherwise load Gradio and build the whole UI.
+        from fpl_bot import assistant
+
+        # Load the heavy assets before the UI starts serving
         print("Initializing services...")
         assistant.FAISSService.get_instance()
         assistant.ModelService.get_instance()
