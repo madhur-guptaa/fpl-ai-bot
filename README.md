@@ -22,12 +22,12 @@ FPL API, computes legal, affordable transfers and a captain pick in code, and us
 ## 🧠 How it works
 
 ```
-FPL API ──► fpl_process_api.py ──► SQLite (players, teams, fixtures, per-gameweek stats)
-historical_gw_data/*.csv ──► fpl_process_historical_*.py ──► SQLite (season summaries, one-time)
-SQLite ──► fpl_build_vector_db.py ──► FAISS index of player and fixture-run documents
+FPL API ──► pipeline/api.py ──► SQLite (players, teams, fixtures, per-gameweek stats)
+data/raw/historical_gw/*.csv ──► pipeline/historical_*.py ──► SQLite (season summaries, one-time)
+SQLite ──► pipeline/vector_db.py ──► FAISS index of player and fixture-run documents
 
 Question ──► route (advice / fixtures / general)
-         ──► fpl_optimizer.py: transfers + captain        (advice questions)
+         ──► optimizer.py: transfers + captain            (advice questions)
          ──► player docs by ID + semantic search (FAISS)
          ──► prompt ──► local LLM (MLX) ──► reasoning hidden ──► answer
 ```
@@ -46,6 +46,10 @@ cd fpl-ai-bot
 python -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
+
+# for development: tests
+pip install -r requirements-dev.txt
+python -m pytest
 ```
 
 ## 🏃 Usage
@@ -84,7 +88,7 @@ Everything is in `config.py`:
 
 ## 🧮 How recommendations are computed
 
-`fpl_optimizer.py` is plain, tested Python:
+`fpl_bot/optimizer.py` is plain Python, unit-tested in `tests/`:
 
 * **Projection** for each of the next 3 gameweeks: `(form + points-per-game) / 2` × a fixture
   difficulty multiplier (FDR 1 → ×1.25 … FDR 5 → ×0.7) × availability. Injured or suspended
@@ -136,18 +140,26 @@ is a small sample: treat a few points' difference as noise.
 
 ## 🗂️ Project structure
 
-| File | Purpose |
-|---|---|
-| `main.py` | Menu: refresh data, build the knowledge base, launch the UI |
-| `fpl_assistant.py` | Gradio UI, prompt building, model service, streaming |
-| `fpl_optimizer.py` | Projections, transfer and captain recommendations |
-| `utils.py` | FPL API access, gameweek logic, squad loading, retrieval, reasoning filter |
-| `prompts.py` | System prompts and the (fictional) few-shot example |
-| `fpl_process_api.py` | Live data ETL |
-| `fpl_process_historical_data.py`, `fpl_process_historical_summary.py` | Historical seasons ETL |
-| `fpl_build_vector_db.py` | Builds the FAISS knowledge base |
-| `evals/` | Offline evaluation harness |
-| `config.py` | Paths and settings |
+```
+main.py                     menu: refresh data, build the knowledge base, launch the UI
+fpl_bot/
+  config.py                 paths and settings
+  assistant.py              Gradio UI, prompt building, model service, streaming
+  optimizer.py              projections, transfer plan, captain
+  prompts.py                system prompts and the (fictional) few-shot example
+  utils.py                  FPL API access, gameweek logic, squad loading, retrieval, reasoning filter
+  pipeline/
+    api.py                  live data ETL
+    historical_data.py      historical seasons ETL (per-gameweek CSVs)
+    historical_summary.py   per-player season summaries
+    vector_db.py            builds the FAISS knowledge base
+evals/                      offline evaluation harness (see evals/README.md)
+tests/                      unit tests: python -m pytest
+data/
+  raw/                      source data, tracked: historical_gw/ (per-gameweek CSVs, 2020-21 on),
+                            FPL_historical_statistics.csv (2016-17 on, not used by the app yet)
+  fpl_data.db, index/, logs/  generated, git-ignored
+```
 
 ## 📄 License
 

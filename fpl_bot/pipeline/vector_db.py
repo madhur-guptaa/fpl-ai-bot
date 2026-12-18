@@ -1,4 +1,5 @@
 import logging
+import os
 import pickle
 import sqlite3
 from typing import List, Dict, Tuple
@@ -7,8 +8,7 @@ import faiss
 import pandas as pd
 from sentence_transformers import SentenceTransformer
 
-import config  # Import centralized configuration
-import utils
+from fpl_bot import config, utils
 
 # ------------------------------------------------------------------------------
 # Logging Setup
@@ -17,7 +17,7 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s [%(levelname)s] %(message)s",
     handlers=[
-        logging.FileHandler("fpl_rag.log", mode="w"),  # Overwrite log each run
+        logging.FileHandler(os.path.join(config.LOG_DIR, "vector_db.log"), mode="w"),  # Overwrite log each run
         logging.StreamHandler()
     ]
 )

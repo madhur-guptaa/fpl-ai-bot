@@ -38,7 +38,7 @@ Generated from the snapshot's own data, so each has a known right answer:
 
 | Kind | Example | Right answer comes from |
 |---|---|---|
-| advice | "Help me with transfers this week." | `fpl_optimizer` transfers and captain |
+| advice | "Help me with transfers this week." | `fpl_bot.optimizer` transfer plan and captain |
 | lookup | "Who does Saka play next, and is it a hard game?" | the squad's fixture map |
 | lookup | "What are Saka's current form and xG?" | the players table |
 | fixtures | "Which teams have the easiest fixtures over the next three gameweeks?" | fixture difficulty totals |

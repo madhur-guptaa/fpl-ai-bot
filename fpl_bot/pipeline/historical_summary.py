@@ -3,7 +3,7 @@ import sqlite3
 import numpy as np
 import pandas as pd
 
-import config  # Import centralized configuration
+from fpl_bot import config
 
 
 # ------------------------------------------------------------------------------
@@ -145,7 +145,7 @@ def main():
             gw_data_df = pd.read_sql_query(f"SELECT * FROM {config.SOURCE_TABLE}", conn)
         except pd.errors.DatabaseError as e:
             raise RuntimeError(
-                f"Source table '{config.SOURCE_TABLE}' not found. Run 'fpl_process_historical_data.py' first."
+                f"Source table '{config.SOURCE_TABLE}' not found. Run 'historical_data.py' first."
             ) from e
 
         if gw_data_df.empty:

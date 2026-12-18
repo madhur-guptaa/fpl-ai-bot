@@ -7,8 +7,7 @@ from typing import List, Dict, Any, Optional, Tuple
 import pandas as pd
 import requests
 
-import config
-import fpl_optimizer
+from fpl_bot import config, optimizer
 
 # ------------------------------------------------------------------------------
 # Logging Setup
@@ -183,7 +182,7 @@ def get_user_team(team_id: int, picks_gw: int, fixture_gw: int) -> Dict[str, Any
             f"Team Value: £{last_gw.get('value', 0) / 10:.1f}m. "
             f"Bank: £{last_gw.get('bank', 0) / 10:.1f}m."
         )
-        team_info['free_transfers'] = fpl_optimizer.estimate_free_transfers(history_data)
+        team_info['free_transfers'] = optimizer.estimate_free_transfers(history_data)
 
     if not picks_gw:
         return team_info
@@ -220,9 +219,9 @@ def get_user_team(team_id: int, picks_gw: int, fixture_gw: int) -> Dict[str, Any
 
             # 4. Selling prices (what the user actually gets back when selling)
             purchase = _purchase_prices(team_id, player_ids, history_data, conn)
-            current = players_df['price'].map(fpl_optimizer.to_tenths)
+            current = players_df['price'].map(optimizer.to_tenths)
             players_df['selling_price'] = [
-                fpl_optimizer.selling_price_tenths(purchase[pid], cur) if pid in purchase else cur
+                optimizer.selling_price_tenths(purchase[pid], cur) if pid in purchase else cur
                 for pid, cur in zip(players_df['player_id'], current)
             ]
             team_info['prices_estimated'] = any(pid not in purchase for pid in players_df['player_id'])

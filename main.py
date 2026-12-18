@@ -7,12 +7,8 @@ from rich.console import Console
 from rich.panel import Panel
 from rich.prompt import Prompt
 
-import config
-import fpl_assistant
-import fpl_build_vector_db
-import fpl_process_api
-import fpl_process_historical_data
-import fpl_process_historical_summary
+from fpl_bot import config, assistant
+from fpl_bot.pipeline import vector_db, api, historical_data, historical_summary
 
 console = Console()
 
@@ -30,7 +26,7 @@ def run_etl_refresh():
     console.print("\n[bold cyan]🔄 Step 1: Refreshing Live Data (ETL)...[/bold cyan]")
     try:
         # We call the main function of your ETL script
-        fpl_process_api.main()
+        api.main()
         console.print("[bold green]✅ Data Refresh Complete![/bold green]")
     except Exception as e:
         console.print(f"[bold red]❌ ETL Failed:[/bold red] {e}")
@@ -56,8 +52,8 @@ def run_historical_build():
 
     console.print("\n[bold cyan]📚 Building Historical Tables (one-time)...[/bold cyan]")
     try:
-        fpl_process_historical_data.main()
-        fpl_process_historical_summary.main()
+        historical_data.main()
+        historical_summary.main()
         console.print("[bold green]✅ Historical Tables Built![/bold green]")
     except Exception as e:
         console.print(f"[bold red]❌ Historical Build Failed:[/bold red] {e}")
@@ -67,7 +63,7 @@ def run_historical_build():
 def run_knowledge_build():
     console.print("\n[bold cyan]🧠 Step 2: Rebuilding Knowledge Base (RAG)...[/bold cyan]")
     try:
-        fpl_build_vector_db.main()
+        vector_db.main()
         console.print("[bold green]✅ Vector Database Rebuilt![/bold green]")
     except Exception as e:
         console.print(f"[bold red]❌ RAG Build Failed:[/bold red] {e}")
@@ -79,9 +75,9 @@ def launch_assistant():
     try:
         # We need to ensure assets are loaded before UI launch
         print("Initializing services...")
-        fpl_assistant.FAISSService.get_instance()
-        fpl_assistant.ModelService.get_instance()
-        fpl_assistant.demo.launch(theme=fpl_assistant.THEME)
+        assistant.FAISSService.get_instance()
+        assistant.ModelService.get_instance()
+        assistant.demo.launch(theme=assistant.THEME)
     except Exception as e:
         console.print(f"[bold red]❌ UI Launch Failed:[/bold red] {e}")
 

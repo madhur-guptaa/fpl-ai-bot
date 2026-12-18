@@ -17,8 +17,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict
 
-import config
-import utils
+from fpl_bot import config, utils
 
 SNAPSHOT_ROOT = Path(config.PROJECT_ROOT) / "evals" / "snapshots"
 INDEX_FILES = {
@@ -44,14 +43,14 @@ def _json_default(value):
 
 
 def create_snapshot(team_id: int, name: str) -> Path:
-    import fpl_assistant  # heavy import (UI, embeddings): only when snapshotting
+    from fpl_bot import assistant  # heavy import (UI, embeddings): only when snapshotting
 
     out = SNAPSHOT_ROOT / name
     if out.exists():
         raise FileExistsError(f"Snapshot '{out}' already exists. Pick another --name.")
 
     current_gw, next_gw = utils.get_current_gw(), utils.get_next_gw()
-    user_team, user_team_list, user_context = fpl_assistant.load_team_state(team_id)
+    user_team, user_team_list, user_context = assistant.load_team_state(team_id)
 
     out.mkdir(parents=True)
     with sqlite3.connect(config.DB_NAME) as src, sqlite3.connect(out / "fpl_data.db") as dst:

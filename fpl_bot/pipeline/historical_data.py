@@ -5,7 +5,7 @@ from typing import List, Optional
 
 import pandas as pd
 
-import config  # Import centralized configuration
+from fpl_bot import config
 
 
 # ------------------------------------------------------------------------------
@@ -94,7 +94,7 @@ def create_fpl_database(base_dir_path: str, db_name: str):
     and merging team names, and Loads it into SQLite.
 
     Structure Expected:
-    historical_gw_data/
+    data/raw/historical_gw/
       ├── 2020-21/
       │   ├── gws/ (gw1.csv, gw2.csv...)
       │   └── teams.csv

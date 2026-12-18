@@ -9,7 +9,7 @@ from typing import List, Optional
 
 import pandas as pd
 
-import config
+from fpl_bot import config
 
 from .snapshot import Snapshot
 

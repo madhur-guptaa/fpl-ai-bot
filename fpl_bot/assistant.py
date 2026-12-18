@@ -12,10 +12,7 @@ from mlx_lm.generate import GenerationResponse
 from mlx_lm.sample_utils import make_sampler
 from sentence_transformers import SentenceTransformer
 
-import config
-import fpl_optimizer
-import prompts
-import utils
+from fpl_bot import config, optimizer, prompts, utils
 
 # ------------------------------------------------------------------------------
 # Logging Configuration
@@ -119,7 +116,7 @@ class FAISSService:
             }
             logger.info(f"✅ RAG System Ready ({len(self.documents)} documents loaded).")
         except Exception as e:
-            logger.error(f"❌ Failed to load RAG assets. Did you run 'fpl_build_vector_db.py'? Error: {e}")
+            logger.error(f"❌ Failed to load RAG assets. Did you run 'vector_db.py'? Error: {e}")
             raise
 
     def query_context(self, query: str, top_k: int = 15, doc_type: str = "all") -> List[str]:
@@ -149,9 +146,9 @@ class FPLService:
     @staticmethod
     def get_transfer_context(conn: sqlite3.Connection, next_gw: int, faiss_service: FAISSService,
                              user_team: Dict[str, Any]
-                             ) -> Tuple[str, List[fpl_optimizer.TransferSuggestion], List[str]]:
+                             ) -> Tuple[str, List[optimizer.TransferSuggestion], List[str]]:
         """
-        Computes legal, affordable transfers and captaincy in code (fpl_optimizer), then
+        Computes legal, affordable transfers and captaincy in code (optimizer), then
         attaches the incoming players' status documents so the LLM can explain them.
         Returns (prompt text, plan moves followed by any alternatives, captain names best first).
         """
@@ -166,21 +163,21 @@ class FPLService:
         team_names = dict(conn.execute("SELECT team_id, name FROM teams").fetchall())
 
         squad = pd.DataFrame(squad_records)[["player_id", "name", "team_id", "position", "selling_price"]]
-        projections = fpl_optimizer.project_points(players_df, fixtures_df, next_gw)
+        projections = optimizer.project_points(players_df, fixtures_df, next_gw)
         bank = int(user_team.get("bank", 0))
 
         free_transfers = int(user_team.get("free_transfers", 1))
 
-        plan, squad_after = fpl_optimizer.plan_transfers(squad, players_df, projections, bank, team_names,
+        plan, squad_after = optimizer.plan_transfers(squad, players_df, projections, bank, team_names,
                                                          free_transfers)
         # With a single move, offer other options for it; with several, the plan is the answer.
         alternatives = []
         if len(plan) == 1:
-            alternatives = [s for s in fpl_optimizer.rank_transfers(squad, players_df, projections, bank, team_names)
-                            if s.out_id != plan[0].out_id and s.gain >= fpl_optimizer.MIN_GAIN_PER_TRANSFER][:2]
-        captains = fpl_optimizer.suggest_captains(
-            squad_after, fpl_optimizer.project_points(players_df, fixtures_df, next_gw, horizon=1))
-        summary = fpl_optimizer.format_recommendations(
+            alternatives = [s for s in optimizer.rank_transfers(squad, players_df, projections, bank, team_names)
+                            if s.out_id != plan[0].out_id and s.gain >= optimizer.MIN_GAIN_PER_TRANSFER][:2]
+        captains = optimizer.suggest_captains(
+            squad_after, optimizer.project_points(players_df, fixtures_df, next_gw, horizon=1))
+        summary = optimizer.format_recommendations(
             plan, alternatives, captains, bank, free_transfers, next_gw,
             prices_estimated=user_team.get("prices_estimated", False))
         suggestions = plan + alternatives
@@ -275,7 +272,7 @@ class PromptBundle:
     """Everything one chat turn sends to the model, plus the code-computed answers for evaluation."""
     messages: List[Dict[str, str]]
     intent: str
-    transfers: List[fpl_optimizer.TransferSuggestion] = field(default_factory=list)
+    transfers: List[optimizer.TransferSuggestion] = field(default_factory=list)
     captains: List[str] = field(default_factory=list)
 
 
@@ -308,7 +305,7 @@ def build_prompt(message: str, history: List[Dict[str, Any]], risk_level: str, u
 
     # 2. Computed recommendations (advice only)
     transfer_context, chip_advice = "", ""
-    transfers: List[fpl_optimizer.TransferSuggestion] = []
+    transfers: List[optimizer.TransferSuggestion] = []
     captains: List[str] = []
     if intent == "player_advice" and next_gw:
         try:
@@ -428,7 +425,7 @@ def load_team_state(team_id: int) -> Tuple[Dict[str, Any], str, str]:
     # Includes position (for legal swaps) and 'Next Match' to prevent hallucinations
     user_team_list = "\n".join(
         f"{p['name']} ({p.get('position', '?')}) | "
-        f"Sells: {fpl_optimizer.fmt_money(p['selling_price'])} | "
+        f"Sells: {optimizer.fmt_money(p['selling_price'])} | "
         f"Next: {p.get('next_match', 'N/A')} | "
         f"Form: {p.get('form', 0)} | "
         f"xG: {p.get('xG', 0)} | "

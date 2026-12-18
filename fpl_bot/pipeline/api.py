@@ -8,7 +8,7 @@ import pandas as pd
 import requests
 from tqdm import tqdm
 
-import config  # Import centralized configuration
+from fpl_bot import config
 
 # ------------------------------------------------------------------------------
 # Configuration

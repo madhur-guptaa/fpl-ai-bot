@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass
 from typing import Iterable, List, Optional, Set
 
-from utils import REASONING_MARKERS
+from fpl_bot.utils import REASONING_MARKERS
 
 from .cases import Case
 
