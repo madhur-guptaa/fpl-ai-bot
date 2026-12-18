@@ -124,19 +124,30 @@ squad, so they are git-ignored.
 
 ### Results so far
 
-GW15, one squad, 9 questions × 3 runs per model, 4,096-token budget, M5 Pro 24 GB on mains power:
+Each run: 9 questions × 3 samples = 27 answers per model. M5 Pro 24 GB, mains power. Three test sets:
+your squad before GW15 and GW16, and the overall leader's squad before GW15.
 
-| Model | All checks passed | Ran out of tokens | Numbers grounded | Median s / answer | Tokens/s |
+**Head to head** (GW16 + leader's squad, 54 answers each, current planner and checks):
+
+| Model | All checks passed | Ran out of tokens | Numbers grounded | Advice answer, median | Lookup, median |
 |---|---|---|---|---|---|
-| **DeepSeek-R1-Distill-Llama-8B** (default) | **89%** | 0 / 27 | 96% | 10.3 | 41 |
-| Gemma-4-26B-A4B | 85% | 4 / 27 | 100% | 15.0 | 60 |
-| Qwen3.5-9B, thinking off | 78% | 0 / 27 | 81% | 9.8 | 34 |
-| Qwen3.5-9B, thinking on | 33% | 18 / 27 | 100% | 81.1 | 49 |
+| **DeepSeek-R1-Distill-Llama-8B** (default) | 93% | 0 / 54 | 96% | **24 s** | 9 s |
+| Gemma-4-26B-A4B, 8,192-token budget | **98%** | 1 / 54 | **100%** | 84 s | 7 s |
 
-R1 stays the default. Gemma is the most accurate when it finishes, but its reasoning can overrun
-the budget, and at 15 GB it runs out of GPU memory on a 24 GB Mac with other apps open. Qwen3.5
-with thinking off invents numbers; with thinking on it rarely finishes. One squad and one gameweek
-is a small sample: treat a few points' difference as noise.
+**Wider field** (GW15, your squad, 4,096-token budget, earlier planner):
+
+| Model | All checks passed | Ran out of tokens | Numbers grounded | Median s / answer |
+|---|---|---|---|---|
+| **DeepSeek-R1-Distill-Llama-8B** | **93%** | 0 / 27 | 96% | 10.3 |
+| Gemma-4-26B-A4B | 85% | 4 / 27 | 100% | 15.0 |
+| Qwen3.5-9B, thinking off | 85% | 0 / 27 | 89% | 9.8 |
+| Qwen3.5-9B, thinking on | 33% | 18 / 27 | 100% | 81.1 |
+
+R1 stays the default: fast, never truncated, and it fits in memory alongside other apps. Gemma with
+an 8,192-token budget is the most faithful (no invented numbers in 54 answers) but takes about
+1.5 minutes per advice answer and needs ~15 GB of free GPU memory; set `MODEL_NAME` and
+`MAX_NEW_TOKENS` in `fpl_bot/config.py` to use it. Qwen3.5 invents numbers with thinking off and
+rarely finishes with it on. Samples are small: a few points' difference is noise.
 
 ## 🗂️ Project structure
 
