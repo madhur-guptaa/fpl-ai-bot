@@ -114,8 +114,8 @@ def _advice_checks(focus: str, answer: str, all_names: Set[str], squad_names: Se
         results.append(CheckResult("top_transfer_presented", ok,
                                    "" if ok else f"missing {top.out_name} -> {top.in_name}"))
     elif focus == "transfers":
-        ok = "roll" in lower
-        results.append(CheckResult("top_transfer_presented", ok, "" if ok else "should recommend rolling"))
+        ok = any(word in lower for word in ("roll", "save", "bank the"))
+        results.append(CheckResult("top_transfer_presented", ok, "" if ok else "should recommend saving the transfer"))
     elif focus == "sell" and transfers:
         ok = transfers[0].out_name in answer
         results.append(CheckResult("top_sell_presented", ok, "" if ok else f"missing {transfers[0].out_name}"))

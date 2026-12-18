@@ -153,7 +153,7 @@ class FPLService:
         """
         Computes legal, affordable transfers and captaincy in code (fpl_optimizer), then
         attaches the incoming players' status documents so the LLM can explain them.
-        Returns (prompt text, transfer suggestions, captain names best first).
+        Returns (prompt text, plan moves followed by any alternatives, captain names best first).
         """
         squad_records = user_team.get("player_data", [])
         if not squad_records:
@@ -169,12 +169,23 @@ class FPLService:
         projections = fpl_optimizer.project_points(players_df, fixtures_df, next_gw)
         bank = int(user_team.get("bank", 0))
 
-        suggestions = fpl_optimizer.suggest_transfers(squad, players_df, projections, bank, team_names)
+        free_transfers = int(user_team.get("free_transfers", 1))
+
+        plan, squad_after = fpl_optimizer.plan_transfers(squad, players_df, projections, bank, team_names,
+                                                         free_transfers)
+        # With a single move, offer other options for it; with several, the plan is the answer.
+        alternatives = []
+        if len(plan) == 1:
+            alternatives = [s for s in fpl_optimizer.rank_transfers(squad, players_df, projections, bank, team_names)
+                            if s.out_id != plan[0].out_id and s.gain >= fpl_optimizer.MIN_GAIN_PER_TRANSFER][:2]
         captains = fpl_optimizer.suggest_captains(
-            squad, fpl_optimizer.project_points(players_df, fixtures_df, next_gw, horizon=1))
+            squad_after, fpl_optimizer.project_points(players_df, fixtures_df, next_gw, horizon=1))
         summary = fpl_optimizer.format_recommendations(
-            suggestions, captains, bank, next_gw, prices_estimated=user_team.get("prices_estimated", False))
-        logger.info(f"🎯 Computed transfers: {[(s.out_name, s.in_name, s.gain) for s in suggestions]}")
+            plan, alternatives, captains, bank, free_transfers, next_gw,
+            prices_estimated=user_team.get("prices_estimated", False))
+        suggestions = plan + alternatives
+        logger.info(f"🎯 Computed transfers ({free_transfers} free): "
+                    f"{[(s.out_name, s.in_name, s.gain) for s in suggestions]}")
 
         target_docs = faiss_service.get_player_docs([s.in_id for s in suggestions])
         if target_docs:

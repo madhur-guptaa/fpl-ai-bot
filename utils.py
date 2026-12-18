@@ -163,11 +163,12 @@ def get_user_team(team_id: int, picks_gw: int, fixture_gw: int) -> Dict[str, Any
     fixture_gw: upcoming gameweek whose opponents to attach.
 
     Returns player_data (one record per squad player, with selling_price in tenths),
-    bank (tenths), rank_string, and prices_estimated (True if any selling price is a guess).
+    bank (tenths), rank_string, prices_estimated (True if any selling price is a guess)
+    and free_transfers (estimated from the transfer history).
     Transfers made since the last deadline are not visible through the public API.
     """
     team_info = {'player_data': [], 'rank_string': "Rank info unavailable.", 'bank': 0,
-                 'prices_estimated': False}
+                 'prices_estimated': False, 'free_transfers': 1}
 
     if not team_id:
         return team_info
@@ -182,6 +183,7 @@ def get_user_team(team_id: int, picks_gw: int, fixture_gw: int) -> Dict[str, Any
             f"Team Value: £{last_gw.get('value', 0) / 10:.1f}m. "
             f"Bank: £{last_gw.get('bank', 0) / 10:.1f}m."
         )
+        team_info['free_transfers'] = fpl_optimizer.estimate_free_transfers(history_data)
 
     if not picks_gw:
         return team_info

@@ -90,12 +90,18 @@ Everything is in `config.py`:
   difficulty multiplier (FDR 1 → ×1.25 … FDR 5 → ×0.7) × availability. Injured or suspended
   players score 0 next gameweek and 50% after; doubtful players 50% next gameweek. FPL's own
   `ep_next` is not used: in the live API it equals form for almost every player.
-* **Transfers:** for each squad player, the best affordable, same-position, available replacement
-  that keeps you within 3 per club, ranked by projected gain. The top 3 are offered as alternatives.
-* **Captain:** the squad's highest projected scorer for the next gameweek.
+* **Free transfers:** replayed from your public history (+1 per gameweek, up to 5 banked; Wildcard
+  and Free Hit weeks keep the count).
+* **Transfers:** a plan that uses up to your free transfers. Each step takes the affordable,
+  same-position, available replacement (within 3 per club) that most raises the projected points of
+  your **best starting XI**, so upgrading a player who'd sit on the bench counts for little. It stops
+  when no move gains at least 2 points over the 3 gameweeks (better to bank the transfer) and never
+  suggests a hit. With one free transfer, two alternatives are offered too.
+* **Captain:** the highest projected scorer for the next gameweek in the squad after the transfers.
 
-Known limits: the public API doesn't show free transfers (one is assumed) or transfers made since the
-last deadline, and the projection weights are a heuristic that hasn't been backtested yet.
+Known limits: transfers made since the last deadline and one-off free-transfer top-ups aren't visible
+in the public API; the projection uses points only (not xG/xA) and hasn't been backtested; the plan is
+greedy, one move at a time, rather than a full search.
 
 ## 📊 Evaluating models
 
