@@ -192,7 +192,8 @@ def populate_current_season_data(conn: sqlite3.Connection):
     if all_player_stats:
         player_gw_df = pd.DataFrame(all_player_stats)
     else:
-        player_gw_df = pd.DataFrame(columns=['player_id', 'goals_scored', 'assists'])
+        player_gw_df = pd.DataFrame(columns=['player_id', 'round', 'value', 'total_points', 'minutes',
+                                             'goals_scored', 'assists'])
     player_gw_df.to_sql('player_gameweek_stats', conn, if_exists='replace', index=False)
     print(f"✅ Saved {len(player_gw_df)} gameweek records.")
 

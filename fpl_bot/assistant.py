@@ -1,5 +1,6 @@
 import logging
 import pickle
+import re
 import sqlite3
 from dataclasses import dataclass, field
 from typing import Any, Dict, Generator, Iterable, List, Optional, Tuple
@@ -276,17 +277,30 @@ class PromptBundle:
     captains: List[str] = field(default_factory=list)
 
 
+FIXTURE_KEYWORDS = ["fixture", "schedule", "run", "easy", "easier", "easiest", "difficult", "difficulty"]
+ADVICE_KEYWORDS = [
+    "transfer", "change", "sell", "buy", "captain", "captaincy", "wildcard", "chip", "replace",
+    "optimize", "optimise", "fix", "move", "suggestion", "recommend", "recommendation", "pick",
+    "who", "whom", "best", "option", "trade", "bench", "start", "starting",
+]
+
+
+def _mentions_any(text: str, keywords: List[str]) -> bool:
+    """Whole-word match, allowing a plural ('runs', 'fixtures'). 'run' does not match 'Bruno'."""
+    pattern = r"\b(?:" + "|".join(map(re.escape, keywords)) + r")(?:s|es)?\b"
+    return re.search(pattern, text, re.IGNORECASE) is not None
+
+
+def wants_advice(message: str) -> bool:
+    """Whether the question asks for transfer or captaincy help (computed recommendations apply)."""
+    return _mentions_any(message, ADVICE_KEYWORDS)
+
+
 def classify_intent(message: str) -> str:
     """Keyword routing: 'fixture_analysis', 'player_advice' or 'general'."""
-    text = message.lower()
-    if any(k in text for k in ["fixture", "schedule", "run", "easy", "difficult"]):
+    if _mentions_any(message, FIXTURE_KEYWORDS):
         return "fixture_analysis"
-    advice_keywords = [
-        "transfer", "change", "sell", "buy", "captain", "wildcard", "chip", "replace",
-        "optimize", "fix", "move", "suggestion", "recommend", "pick",
-        "who", "whom", "best", "option", "trade", "bench", "start", "transfers"
-    ]
-    if any(k in text for k in advice_keywords):
+    if wants_advice(message):
         return "player_advice"
     return "general"
 
@@ -303,11 +317,13 @@ def build_prompt(message: str, history: List[Dict[str, Any]], risk_level: str, u
         system_prompt = prompts.GENERAL_PROMPT
     logger.info(f"🎯 Intent: {intent}")
 
-    # 2. Computed recommendations (advice only)
+    # 2. Computed recommendations
     transfer_context, chip_advice = "", ""
     transfers: List[optimizer.TransferSuggestion] = []
     captains: List[str] = []
-    if intent == "player_advice" and next_gw:
+    # Computed for any advice question, including one routed to fixtures
+    # ("Who should I bring in for a good fixture run?").
+    if wants_advice(message) and next_gw:
         try:
             with sqlite3.connect(config.DB_NAME) as conn:
                 transfer_context, transfers, captains = FPLService.get_transfer_context(

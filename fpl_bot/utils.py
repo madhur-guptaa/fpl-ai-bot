@@ -130,11 +130,15 @@ def _purchase_prices(team_id: int, player_ids: List[int], history_data: Dict[str
     Best-effort purchase price (tenths) per squad player from public endpoints:
     1. the latest transfer that brought the player in (ignoring Free Hit weeks, which revert);
     2. otherwise the player's price in the manager's first gameweek (original squad).
-    Players with neither are left out (caller falls back to current price).
+    Players with neither are left out (caller falls back to current price and flags it).
+    If the transfer list can't be fetched, nothing is returned: the first-gameweek price
+    would be wrong for anyone bought later, so every price is treated as an estimate.
     """
     free_hit_events = {c.get("event") for c in history_data.get("chips", []) if c.get("name") == "freehit"}
     transfers = fetch_json(f"{config.FPL_API_URL}entry/{team_id}/transfers/")
-    transfers = transfers if isinstance(transfers, list) else []
+    if not isinstance(transfers, list):  # fetch failed ({}); an empty list means no transfers yet
+        logger.warning("⚠️ Transfer history unavailable: selling prices are estimates.")
+        return {}
 
     prices: Dict[int, int] = {}
     for t in sorted(transfers, key=lambda t: (t.get("event") or 0, t.get("time") or "")):
@@ -145,11 +149,15 @@ def _purchase_prices(team_id: int, player_ids: List[int], history_data: Dict[str
     remaining = [pid for pid in player_ids if pid not in prices]
     if started_event and remaining:
         placeholders = ",".join("?" * len(remaining))
-        start_prices = pd.read_sql_query(
-            f"""SELECT player_id, value FROM player_gameweek_stats
-                WHERE round = ? AND player_id IN ({placeholders})""",
-            conn, params=[started_event, *remaining],
-        ).groupby("player_id")["value"].first()
+        try:
+            start_prices = pd.read_sql_query(
+                f"""SELECT player_id, value FROM player_gameweek_stats
+                    WHERE round = ? AND player_id IN ({placeholders})""",
+                conn, params=[started_event, *remaining],
+            ).groupby("player_id")["value"].first()
+        except pd.errors.DatabaseError as e:  # e.g. stats table written preseason, before any rounds
+            logger.warning(f"⚠️ No gameweek prices available ({e}); using current prices.")
+            return prices
         prices.update({int(pid): int(v) for pid, v in start_prices.items()})
     return prices
 

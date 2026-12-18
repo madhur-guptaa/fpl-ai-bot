@@ -34,13 +34,15 @@ def run_etl_refresh():
 
 
 def historical_tables_exist() -> bool:
-    """True if the historical summary table (static, built once) is already in the DB."""
+    """True if the historical summary table (static, built once) exists and has rows."""
     if not os.path.exists(config.DB_NAME):
         return False
+    # Rows, not just the table: a failed build can leave an empty one behind.
     with sqlite3.connect(config.DB_NAME) as conn:
-        row = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (config.DESTINATION_TABLE,)
-        ).fetchone()
+        try:
+            row = conn.execute(f"SELECT 1 FROM {config.DESTINATION_TABLE} LIMIT 1").fetchone()
+        except sqlite3.OperationalError:  # no such table
+            return False
     return row is not None
 
 
