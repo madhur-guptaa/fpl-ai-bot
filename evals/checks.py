@@ -133,6 +133,7 @@ def _advice_checks(focus: str, answer: str, all_names: Set[str], squad_names: Se
         results.append(CheckResult("top_sell_presented", ok, "" if ok else f"missing {transfers[0].out_name}"))
 
     allowed = squad_names | {t.in_name for t in transfers}
+    allowed |= {n.split(".")[-1] for n in allowed if "." in n}  # 'B.Fernandes' is written 'Fernandes'
     invented = sorted(names_in(answer, all_names) - allowed)
     results.append(CheckResult("no_invented_targets", not invented, ", ".join(invented)))
 

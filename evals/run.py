@@ -108,6 +108,7 @@ def rescore(result_path: Path) -> Dict[str, Any]:
     snap = load_snapshot(str(SNAPSHOT_ROOT / results["snapshot"]))
     import fpl_assistant
 
+    fpl_assistant.FAISSService._instance = None  # files may come from different snapshots: reload the index
     faiss_service = fpl_assistant.FAISSService.get_instance()
     with sqlite3.connect(config.DB_NAME) as conn:
         all_names = {row[0] for row in conn.execute("SELECT name FROM players")}
