@@ -1,7 +1,9 @@
 import logging
 import pickle
+import queue
 import re
 import sqlite3
+import threading
 from dataclasses import dataclass, field
 from typing import Any, Dict, Generator, Iterable, List, Optional, Tuple
 
@@ -32,20 +34,31 @@ logger = logging.getLogger(__name__)
 
 class ModelService:
     """
-    Manages the Local LLM (see config.MODEL_NAME).
-    Uses the Singleton pattern to ensure we only load the heavy model once.
+    Manages the Local LLM (see config.MODEL_NAME), loaded once (singleton).
+
+    MLX arrays belong to the GPU stream of the thread that created them, and Gradio answers
+    each request on a worker thread. So the model is loaded and run on one dedicated thread,
+    and tokens are handed back through a queue. Requests also take turns on the GPU.
     """
     _instance = None
+    _DONE = object()
 
     def __init__(self):
         self.model = None
         self.tokenizer = None
+        self._jobs: "queue.Queue" = queue.Queue()
+        self._ready = threading.Event()
+        self._load_error: Optional[BaseException] = None
+        threading.Thread(target=self._worker, name="mlx-worker", daemon=True).start()
 
     @classmethod
     def get_instance(cls):
         if cls._instance is None:
-            cls._instance = cls()
-            cls._instance._load_model()
+            instance = cls()
+            instance._ready.wait()
+            if instance._load_error is not None:
+                raise instance._load_error
+            cls._instance = instance
         return cls._instance
 
     def _load_model(self):
@@ -56,6 +69,30 @@ class ModelService:
         except Exception as e:
             logger.critical(f"❌ Failed to load LLM: {e}")
             raise
+
+    def _worker(self):
+        """Owns every MLX call: loads the model, then runs generation jobs one at a time."""
+        try:
+            self._load_model()
+        except BaseException as e:
+            self._load_error = e
+            return
+        finally:
+            self._ready.set()
+
+        while True:
+            prompt, max_tokens, out, cancelled = self._jobs.get()
+            try:
+                sampler = make_sampler(temp=config.TEMPERATURE, top_p=config.TOP_P)
+                for response in stream_generate(self.model, self.tokenizer, prompt=prompt,
+                                                max_tokens=max_tokens, sampler=sampler):
+                    if cancelled.is_set():  # the consumer stopped reading (e.g. the user navigated away)
+                        break
+                    out.put(response)
+            except Exception as e:
+                out.put(e)
+            finally:
+                out.put(self._DONE)
 
     def render_prompt(self, messages: List[Dict[str, str]]) -> str:
         """
@@ -70,13 +107,19 @@ class ModelService:
     def generate_stream(self, prompt: str,
                         max_tokens: Optional[int] = None) -> Generator[GenerationResponse, None, None]:
         """
-        Streams generation step by step. Each response carries the new text plus
-        generation_tokens and finish_reason ('length' means the token budget ran out).
+        Streams generation step by step, from any thread. Each response carries the new text
+        plus generation_tokens and finish_reason ('length' means the token budget ran out).
         """
-        sampler = make_sampler(temp=config.TEMPERATURE, top_p=config.TOP_P)
-        yield from stream_generate(self.model, self.tokenizer, prompt=prompt,
-                                   max_tokens=max_tokens or config.MAX_NEW_TOKENS,
-                                   sampler=sampler)
+        out: "queue.Queue" = queue.Queue()
+        cancelled = threading.Event()
+        self._jobs.put((prompt, max_tokens or config.MAX_NEW_TOKENS, out, cancelled))
+        try:
+            while (item := out.get()) is not self._DONE:
+                if isinstance(item, Exception):
+                    raise item
+                yield item
+        finally:
+            cancelled.set()
 
 
 class FAISSService:
