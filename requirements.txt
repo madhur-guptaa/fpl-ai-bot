@@ -1,5 +1,5 @@
 # AI & ML Core
-mlx-lm>=0.1.0
+mlx-lm>=0.32  # make_sampler, GenerationResponse.finish_reason, Gemma 4 / Qwen3.5 support
 sentence-transformers>=2.2.0
 faiss-cpu>=1.7.4
 numpy>=1.24.0
@@ -7,7 +7,7 @@ pandas>=2.0.0
 
 # API & Web
 requests>=2.31.0
-gradio>=4.0.0
+gradio>=6.0.0
 
 # Utilities
 tqdm>=4.66.0

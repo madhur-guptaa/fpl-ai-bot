@@ -1,27 +1,19 @@
-# Python artifacts
+# Python
 __pycache__/
 *.py[cod]
-*$py.class
 .venv/
 env/
+.pytest_cache/
 
-# Project Data (TOO LARGE FOR GITHUB)
-*.db
-*.sqlite
-fpl_data.db
+# Generated data: database, vector index, logs (rebuilt by `python main.py`, option 2)
+data/*
+!data/raw/
 
-# RAG Artifacts (Generated locally)
-*.bin
-*.pkl
-faiss_index.bin
-documents.pkl
-metadata.pkl
+# Eval snapshots contain a manager's squad/rank; results are local
+evals/snapshots/
+evals/results/
 
-# Logs
-*.log
-fpl_rag.log
-
-# IDE settings
+# IDE / OS
 .idea/
 .vscode/
 .DS_Store
