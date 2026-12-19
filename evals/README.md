@@ -7,14 +7,14 @@ the model saw and the answers computed in code. No judge model is involved.
 
 ```bash
 # 1. Fresh data (main.py option 2), then freeze it with your squad
-python -m evals.snapshot --team-id <your FPL team id> --name gw15
+uv run python -m evals.snapshot --team-id <your FPL team id> --name gw15
 
 # 2. Run each model you want to compare (one process per model keeps memory free)
-python -m evals.run --snapshot evals/snapshots/gw15 --repeats 3
-python -m evals.run --snapshot evals/snapshots/gw15 --repeats 3 --model mlx-community/Qwen3.5-9B-4bit
+uv run python -m evals.run --snapshot evals/snapshots/gw15 --repeats 3
+uv run python -m evals.run --snapshot evals/snapshots/gw15 --repeats 3 --model mlx-community/Qwen3.5-9B-4bit
 
 # 3. Side by side, plus what failed
-python -m evals.report evals/results/gw15__*.json --failures
+uv run python -m evals.report evals/results/gw15__*.json --failures
 ```
 
 Use `--cases advice` to run a subset while iterating. Sampling is random (temperature
