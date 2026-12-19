@@ -17,3 +17,7 @@ evals/results/
 .idea/
 .vscode/
 .DS_Store
+
+# collector
+collector/.env
+collector/data/

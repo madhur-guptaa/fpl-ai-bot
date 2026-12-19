@@ -1,0 +1,20 @@
+services:
+  collector:
+    build: .
+    image: fpl-collector
+    container_name: fpl-collector
+    restart: unless-stopped          # back up after crashes and reboots (Docker starts at boot)
+    user: "${UID:-1000}:${GID:-1000}" # files on the host stay owned by you
+    env_file:
+      - path: .env                   # START_GW, EXTRA_MANAGERS, ... (not in git)
+        required: false
+    volumes:
+      - ${DATA_PATH:-./data}:/data
+    healthcheck:
+      test: ["CMD", "python", "healthcheck.py"]
+      interval: 5m
+      timeout: 10s
+      start_period: 10m
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
