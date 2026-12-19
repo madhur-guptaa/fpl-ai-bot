@@ -47,7 +47,14 @@ docker compose ps                           # health
 cat data/heartbeat.json                     # last pass, next deadline
 ls data/gw*/                                # done / gap markers
 docker compose exec collector python collector.py capture pre 17   # force a capture now
-rsync -a home:fpl-collector/data/ ~/fpl-collector-data/            # copy to the Mac
 ```
+
+## Backup
+
+`collector/install-backup.sh` installs a macOS LaunchAgent that runs `backup.sh` every
+Wednesday at 12:00 (on wake if the Mac was asleep). It rsyncs `home:fpl-collector/data/` to
+`~/fpl-collector-data` incrementally and never deletes locally. Log:
+`~/Library/Logs/fpl-collector-backup.log`; last run: `~/fpl-collector-data/.last_backup`.
+Run one now with `launchctl kickstart gui/$(id -u)/com.fpl-collector.backup`.
 
 Run locally without Docker: `DATA_DIR=/tmp/fpl python collector/collector.py once`.
