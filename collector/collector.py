@@ -12,7 +12,8 @@ state can be replayed later with whatever pipeline code exists then:
 
 The process wakes every CHECK_MINUTES, works out what is due and runs it. Every finished
 capture writes a done marker, and files already on disk are skipped, so a crash or reboot
-resumes where it stopped instead of starting over. Standard library only.
+resumes where it stopped instead of starting over. Data is stored per season
+(DATA_DIR/2026-27/gwNN/...), so a new season starts a fresh tree. Standard library only.
 """
 import argparse
 import datetime as dt
@@ -42,7 +43,8 @@ TOP_MANAGERS = int(os.environ.get("TOP_MANAGERS", "100"))
 SAMPLED_MANAGERS = int(os.environ.get("SAMPLED_MANAGERS", "100"))
 # Extra manager IDs to track (e.g. your own), comma-separated. Keep them in .env, not in git.
 EXTRA_MANAGERS = [int(x) for x in os.environ.get("EXTRA_MANAGERS", "").replace(" ", "").split(",") if x]
-START_GW = int(os.environ["START_GW"]) if os.environ.get("START_GW") else None
+# A capture with failed requests is retried every pass, up to this many times (96 = one day).
+MAX_ATTEMPTS = int(os.environ.get("MAX_ATTEMPTS", "96"))
 
 log = logging.getLogger("collector")
 
@@ -113,19 +115,27 @@ def write_atomic(path: Path, data: bytes):
     os.replace(tmp, path)
 
 
-def gw_dir(gw):
-    return DATA_DIR / f"gw{gw:02d}"
+def season_of(events):
+    """'2026-27' for a season whose first deadline is in 2026. Data is stored per season."""
+    year = parse_time(events[0]["deadline_time"]).year
+    return f"{year}-{(year + 1) % 100:02d}"
 
 
-def marker(gw, kind, suffix="done"):
-    return gw_dir(gw) / f"{kind}.{suffix}"
+class DeadlinePassed(Exception):
+    pass
 
 
-def save(client, capture_dir: Path, path: str, name: str, errors: list):
-    """Fetch path into capture_dir/name.json.gz unless it is already there (resume)."""
+def save(client, capture_dir: Path, path: str, name: str, errors: list, stop_at=None):
+    """Fetch path into capture_dir/name.json.gz unless it is already there (resume).
+
+    With stop_at, raises DeadlinePassed instead of fetching once that time has passed, so a
+    pre-deadline capture never contains data fetched after the deadline.
+    """
     target = capture_dir / f"{name}.json.gz"
     if target.exists():
         return
+    if stop_at and utcnow() >= stop_at:
+        raise DeadlinePassed()
     try:
         write_atomic(target, gzip.compress(client.get_bytes(path)))
     except NotFound:
@@ -133,6 +143,36 @@ def save(client, capture_dir: Path, path: str, name: str, errors: list):
     except Exception as e:  # keep going; one bad endpoint should not lose the capture
         log.error("failed %s: %s", path, e)
         errors.append({"path": path, "error": str(e)})
+
+
+class Season:
+    """Paths and markers for one season's data: DATA_DIR/<season>/gwNN/<capture>/..."""
+
+    def __init__(self, name):
+        self.name = name
+        self.root = DATA_DIR / name
+
+    def gw_dir(self, gw):
+        return self.root / f"gw{gw:02d}"
+
+    def marker(self, gw, kind, suffix="done"):
+        return self.gw_dir(gw) / f"{kind}.{suffix}"
+
+    def is_done(self, gw, kind):
+        return self.marker(gw, kind).exists() or self.marker(gw, kind, "gap").exists()
+
+    def record_gap(self, gw, kind, reason):
+        partial = (self.gw_dir(gw) / kind).exists()  # whatever was fetched in time is kept
+        log.warning("gap: %s gw%d %s (partial data kept: %s)", kind, gw, reason, partial)
+        write_atomic(self.marker(gw, kind, "gap"), json.dumps(
+            {"recorded": utcnow().isoformat(), "reason": reason, "partial_data": partial}).encode())
+
+    def start_gw(self, events):
+        """First gameweek collected this season: the current one when the season was first seen."""
+        path = self.root / "start_gw"
+        if not path.exists():
+            write_atomic(path, str(default_start_gw(events)).encode())
+        return int(path.read_text())
 
 
 # --------------------------------------------------------------------------- managers
@@ -156,11 +196,15 @@ def sample_pages(total_players, n, skip_top, seed=17):
     return sorted(pages)
 
 
-def load_or_build_managers(client):
-    """The tracked managers, chosen once and frozen so weeks are comparable."""
-    path = DATA_DIR / "managers.json"
+def load_or_build_managers(client, season):
+    """The season's tracked managers, chosen once and frozen so weeks are comparable.
+
+    Before the first gameweek there are no ranks, so only EXTRA_MANAGERS are tracked and the
+    selection waits until the standings exist.
+    """
+    path = season.root / "managers.json"
     if path.exists():
-        managers = json.loads(path.read_text())
+        managers = json.loads(path.read_text())["managers"]
     else:
         boot = client.get_json("bootstrap-static/")
         rng = random.Random(17)
@@ -170,56 +214,83 @@ def load_or_build_managers(client):
             top += [{"entry": r["entry"], "rank_at_selection": r["rank"], "group": "top"}
                     for r in rows["standings"]["results"]]
         top = top[:TOP_MANAGERS]
+        if len(top) < TOP_MANAGERS:
+            log.info("standings not available yet; tracking only EXTRA_MANAGERS for now")
+            return list(EXTRA_MANAGERS)
         for page in sample_pages(boot["total_players"], SAMPLED_MANAGERS, TOP_MANAGERS):
             rows = client.get_json(f"leagues-classic/{OVERALL_LEAGUE}/standings/?page_standings={page}")
             results = rows["standings"]["results"]
             if results:
                 r = rng.choice(results)
                 sampled.append({"entry": r["entry"], "rank_at_selection": r["rank"], "group": "sampled"})
-        managers = {"selected_at": utcnow().isoformat(), "total_players": boot["total_players"],
-                    "managers": top + sampled}
-        write_atomic(path, json.dumps(managers, indent=1).encode())
-        log.info("selected %d top + %d sampled managers", len(top), len(sampled))
-    ids = [m["entry"] for m in managers["managers"]]
+        managers = top + sampled
+        write_atomic(path, json.dumps({"selected_at": utcnow().isoformat(), "total_players": boot["total_players"],
+                                       "managers": managers}, indent=1).encode())
+        log.info("%s: selected %d top + %d sampled managers", season.name, len(top), len(sampled))
+    ids = [m["entry"] for m in managers]
     return ids + [i for i in EXTRA_MANAGERS if i not in ids]
 
 
 # --------------------------------------------------------------------------- captures
 
-def run_capture(client, kind, gw, events, managers):
-    """Run one capture into gwNN/<kind>/, resuming a partial one, then write the done marker."""
-    capture_dir = gw_dir(gw) / kind
-    started = utcnow()
-    before = client.requests
-    errors = []
-    log.info("capture %s gw%d: start (%d managers)", kind, gw, len(managers))
+def fetch_capture(client, capture_dir, kind, gw, events, managers, errors, stop_at=None):
+    def get(path, name):
+        save(client, capture_dir, path, name, errors, stop_at)
 
-    save(client, capture_dir, "bootstrap-static/", "bootstrap-static", errors)
+    get("bootstrap-static/", "bootstrap-static")
     if kind == "pre":
-        save(client, capture_dir, "fixtures/", "fixtures", errors)
-        boot = json.loads(gzip.decompress((capture_dir / "bootstrap-static.json.gz").read_bytes()))
-        for e in boot["elements"]:
-            save(client, capture_dir, f"element-summary/{e['id']}/", f"element-summary/{e['id']}", errors)
+        get("fixtures/", "fixtures")
+        boot_file = capture_dir / "bootstrap-static.json.gz"
+        if boot_file.exists():  # else: already in errors, so the capture retries next pass
+            for e in json.loads(gzip.decompress(boot_file.read_bytes()))["elements"]:
+                get(f"element-summary/{e['id']}/", f"element-summary/{e['id']}")
         last_gw = max((ev["id"] for ev in events if parse_time(ev["deadline_time"]) < utcnow()), default=None)
         for m in managers:
-            save(client, capture_dir, f"entry/{m}/", f"entry/{m}/entry", errors)
-            save(client, capture_dir, f"entry/{m}/history/", f"entry/{m}/history", errors)
-            save(client, capture_dir, f"entry/{m}/transfers/", f"entry/{m}/transfers", errors)
+            get(f"entry/{m}/", f"entry/{m}/entry")
+            get(f"entry/{m}/history/", f"entry/{m}/history")
+            get(f"entry/{m}/transfers/", f"entry/{m}/transfers")
             if last_gw:
-                save(client, capture_dir, f"entry/{m}/event/{last_gw}/picks/", f"entry/{m}/picks-gw{last_gw}", errors)
+                get(f"entry/{m}/event/{last_gw}/picks/", f"entry/{m}/picks-gw{last_gw}")
     elif kind == "post":
         for m in managers:
-            save(client, capture_dir, f"entry/{m}/event/{gw}/picks/", f"entry/{m}/picks-gw{gw}", errors)
-            save(client, capture_dir, f"entry/{m}/transfers/", f"entry/{m}/transfers", errors)
+            get(f"entry/{m}/event/{gw}/picks/", f"entry/{m}/picks-gw{gw}")
+            get(f"entry/{m}/transfers/", f"entry/{m}/transfers")
     elif kind == "results":
-        save(client, capture_dir, f"event/{gw}/live/", f"event-{gw}-live", errors)
-        save(client, capture_dir, f"fixtures/?event={gw}", f"fixtures-gw{gw}", errors)
+        get(f"event/{gw}/live/", f"event-{gw}-live")
+        get(f"fixtures/?event={gw}", f"fixtures-gw{gw}")
     else:
         raise ValueError(kind)
 
-    info = {"kind": kind, "gw": gw, "started": started.isoformat(), "finished": utcnow().isoformat(),
-            "requests": client.requests - before, "managers": len(managers), "errors": errors}
-    write_atomic(marker(gw, kind), json.dumps(info, indent=1).encode())
+
+def run_capture(client, season, kind, gw, events, managers, stop_at=None):
+    """Run (or resume) one capture into <season>/gwNN/<kind>/.
+
+    Marked done only when every request succeeded (404s, e.g. a deleted team, are accepted).
+    Otherwise an .incomplete marker counts attempts and the next pass fetches only what is
+    missing; after MAX_ATTEMPTS it is marked done with its errors listed. A pre capture still
+    running at stop_at (the deadline) stops and is recorded as a partial gap.
+    """
+    capture_dir = season.gw_dir(gw) / kind
+    incomplete = season.marker(gw, kind, "incomplete")
+    attempts = 1 + (json.loads(incomplete.read_text())["attempts"] if incomplete.exists() else 0)
+    started, before, errors = utcnow(), client.requests, []
+    log.info("capture %s gw%d: start, attempt %d (%d managers)", kind, gw, attempts, len(managers))
+    try:
+        fetch_capture(client, capture_dir, kind, gw, events, managers, errors, stop_at)
+    except DeadlinePassed:
+        season.record_gap(gw, kind, "deadline passed mid-capture")
+        incomplete.unlink(missing_ok=True)
+        return
+    failed = [e for e in errors if e["error"] != "404"]
+    info = {"kind": kind, "gw": gw, "season": season.name, "started": started.isoformat(),
+            "finished": utcnow().isoformat(), "attempts": attempts, "requests": client.requests - before,
+            "managers": len(managers), "errors": errors}
+    if failed and attempts < MAX_ATTEMPTS:
+        write_atomic(incomplete, json.dumps(info, indent=1).encode())
+        log.warning("capture %s gw%d: %d failed requests, will retry next pass", kind, gw, len(failed))
+        return
+    write_atomic(season.marker(gw, kind), json.dumps(info, indent=1).encode())
+    incomplete.unlink(missing_ok=True)
     log.info("capture %s gw%d: done, %d requests, %d errors", kind, gw, info["requests"], len(errors))
 
 
@@ -256,39 +327,32 @@ def due_tasks(events, now, done, start_gw, pre_hours=PRE_HOURS, post_hours=POST_
     return tasks
 
 
-def is_done(gw, kind):
-    return marker(gw, kind).exists() or marker(gw, kind, "gap").exists()
-
-
 def heartbeat(status):
     write_atomic(DATA_DIR / "heartbeat.json", json.dumps({"time": utcnow().isoformat(), **status}).encode())
 
 
-def start_gw_for(events):
-    path = DATA_DIR / "start_gw"
-    if START_GW is not None:
-        return START_GW
-    if not path.exists():
-        write_atomic(path, str(default_start_gw(events)).encode())
-    return int(path.read_text())
-
-
 def tick(client):
     events = client.get_json("bootstrap-static/")["events"]
-    start_gw = start_gw_for(events)
-    tasks = due_tasks(events, utcnow(), is_done, start_gw)
-    managers = None
+    season = Season(season_of(events))
+    start_gw = season.start_gw(events)
+    deadlines = {e["id"]: parse_time(e["deadline_time"]) for e in events if e.get("deadline_time")}
+    tasks = due_tasks(events, utcnow(), season.is_done, start_gw)
+    managers, failures = None, []
     for action, gw, kind in tasks:
-        if action == "gap":
-            log.warning("gap: missed the %s capture for gw%d (deadline passed)", kind, gw)
-            partial = (gw_dir(gw) / kind).exists()  # a capture cut off by the deadline is kept, flagged partial
-            write_atomic(marker(gw, kind, "gap"),
-                         json.dumps({"recorded": utcnow().isoformat(), "partial_data": partial}).encode())
-            continue
-        managers = managers or load_or_build_managers(client)
-        run_capture(client, kind, gw, events, managers)
+        try:  # one failing task must not block the others
+            if action == "gap":
+                season.record_gap(gw, kind, "missed: deadline passed before the capture ran")
+                continue
+            if managers is None:
+                managers = load_or_build_managers(client, season)
+            run_capture(client, season, kind, gw, events, managers,
+                        stop_at=deadlines[gw] if kind == "pre" else None)
+        except Exception as e:
+            log.exception("%s gw%d failed", kind, gw)
+            failures.append(f"{kind} gw{gw}: {e}")
     nxt = next((e for e in events if e["is_next"]), None)
-    return {"start_gw": start_gw, "ran": [f"{k} gw{g}" for a, g, k in tasks if a == "capture"],
+    return {"ok": not failures, "season": season.name, "start_gw": start_gw,
+            "ran": [f"{k} gw{g}" for a, g, k in tasks if a == "capture"], "failures": failures,
             "next_gw": nxt and nxt["id"], "next_deadline": nxt and nxt["deadline_time"]}
 
 
@@ -297,7 +361,7 @@ def main():
     sub = parser.add_subparsers(dest="cmd")
     sub.add_parser("run", help="loop forever (default)")
     sub.add_parser("once", help="run one scheduling pass and exit")
-    cap = sub.add_parser("capture", help="force one capture now")
+    cap = sub.add_parser("capture", help="force one capture now (current season, no deadline cut-off)")
     cap.add_argument("kind", choices=["pre", "post", "results"])
     cap.add_argument("gw", type=int)
     args = parser.parse_args()
@@ -310,14 +374,14 @@ def main():
 
     if args.cmd == "capture":
         events = client.get_json("bootstrap-static/")["events"]
-        run_capture(client, args.kind, args.gw, events, load_or_build_managers(client))
+        season = Season(season_of(events))
+        run_capture(client, season, args.kind, args.gw, events, load_or_build_managers(client, season))
         return
     while True:
         try:
-            status = tick(client)
-            heartbeat({"ok": True, **status})
+            heartbeat(tick(client))
         except Exception as e:
-            log.exception("tick failed")
+            log.exception("pass failed")
             heartbeat({"ok": False, "error": str(e)})
         if args.cmd == "once":
             return

@@ -16,15 +16,21 @@ Tracked managers are chosen once on first run and frozen in `managers.json`: the
 the overall league, plus 100 sampled below them (half log-spaced across rank bands, half
 uniform over ranks), plus any IDs in `EXTRA_MANAGERS`.
 
-Layout: `data/gwNN/<capture>/...json.gz`, a `gwNN/<capture>.done` marker (timings, request
-count, errors) or `<capture>.gap`, plus `managers.json`, `heartbeat.json`, `collector.log`.
+Layout, one tree per season (a new season starts fresh, with new managers):
+`data/2026-27/gwNN/<capture>/...json.gz` and a marker next to it:
+`<capture>.done` (timings, requests, attempts, 404s), `<capture>.gap` (missed, or cut off at the
+deadline with `partial_data`), or `<capture>.incomplete` (some requests failed; retried every
+pass, only the missing files, for up to a day). Per season: `managers.json` and `start_gw` (the
+first gameweek collected). At the top: `heartbeat.json`, `collector.log`.
 A `pre` capture is about 1,500 requests (~10 min) and a few MB compressed.
 
 ## How it stays running
 
 * `restart: unless-stopped`: Docker restarts it after a crash or a reboot (Docker starts at boot).
 * Every 15 min it checks what is due. Done markers stop repeats, and files already on disk are
-  skipped, so an interrupted capture resumes instead of starting over.
+  skipped, so an interrupted or partly failed capture resumes instead of starting over. A
+  capture is only marked done when every request succeeded (404s accepted).
+* A `pre` capture stops fetching at the deadline, so it never holds post-deadline data.
 * Rate-limited (5 requests/s at most), with retries and backoff on errors and on "the game is
   being updated". Generic user agent, no personal details.
 * Health check: unhealthy if the last pass failed or is older than 90 min (`docker ps` shows it).
@@ -35,7 +41,8 @@ A `pre` capture is about 1,500 requests (~10 min) and a few MB compressed.
 rsync -a --exclude data --exclude .env collector/ home:fpl-collector/
 ssh home
 cd fpl-collector
-cp .env.example .env    # set START_GW, and EXTRA_MANAGERS to your own team ID if you like
+cp .env.example .env    # UID/GID from `id -u; id -g`; EXTRA_MANAGERS: your team ID if you like
+mkdir -p data           # create it as you, or Docker creates it as root and the container can't write
 docker compose up -d --build
 ```
 
@@ -45,7 +52,7 @@ docker compose up -d --build
 docker compose logs -f                      # what it is doing
 docker compose ps                           # health
 cat data/heartbeat.json                     # last pass, next deadline
-ls data/gw*/                                # done / gap markers
+ls data/*/gw*/                              # done / gap / incomplete markers
 docker compose exec collector python collector.py capture pre 17   # force a capture now
 ```
 

@@ -6,7 +6,7 @@ services:
     restart: unless-stopped          # back up after crashes and reboots (Docker starts at boot)
     user: "${UID:-1000}:${GID:-1000}" # files on the host stay owned by you
     env_file:
-      - path: .env                   # START_GW, EXTRA_MANAGERS, ... (not in git)
+      - path: .env                   # UID, GID, EXTRA_MANAGERS, DATA_PATH (not in git)
         required: false
     volumes:
       - ${DATA_PATH:-./data}:/data
