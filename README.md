@@ -36,26 +36,25 @@ Question ──► route (advice / fixtures / general)
 
 * A Mac with Apple Silicon (MLX does not run elsewhere)
 * Memory for the model: ~5 GB for the default DeepSeek-R1-Distill-Llama-8B (4-bit), more for larger models
-* Python 3 (developed with 3.15) and internet access for the FPL API and the first model download
+* [uv](https://docs.astral.sh/uv/) (Python 3.12+; developed with 3.15) and internet access for the FPL API and the first model download
 
 ## 📦 Installation
 
 ```bash
 git clone https://github.com/madhur-guptaa/fpl-ai-bot.git
 cd fpl-ai-bot
-python -m venv .venv
-source .venv/bin/activate
-pip install -r requirements.txt
-
-# for development: tests
-pip install -r requirements-dev.txt
-python -m pytest
+uv sync            # creates .venv with the locked versions (installs Python 3.15 if needed)
+uv run pytest      # tests
 ```
+
+Dependencies are managed with [uv](https://docs.astral.sh/uv/): `pyproject.toml` lists them and
+`uv.lock` pins exact versions. Add one with `uv add <package>`; upgrade everything with
+`uv lock --upgrade && uv sync` (or one package with `uv lock --upgrade-package mlx-lm`).
 
 ## 🏃 Usage
 
 ```bash
-python main.py
+uv run main.py
 ```
 
 | Option | What it does |
@@ -114,9 +113,9 @@ the answers automatically: names and numbers must come from the context, the com
 captain must be presented, unanswerable questions must be declined, and so on.
 
 ```bash
-python -m evals.snapshot --team-id <your team id> --name gw15
-python -m evals.run --snapshot evals/snapshots/gw15 --repeats 3 --model mlx-community/Qwen3.5-9B-4bit
-python -m evals.report evals/results/gw15__*.json --failures
+uv run python -m evals.snapshot --team-id <your team id> --name gw15
+uv run python -m evals.run --snapshot evals/snapshots/gw15 --repeats 3 --model mlx-community/Qwen3.5-9B-4bit
+uv run python -m evals.report evals/results/gw15__*.json --failures
 ```
 
 See [`evals/README.md`](evals/README.md) for the cases and checks. Snapshots and results contain your
@@ -165,11 +164,13 @@ fpl_bot/
     historical_summary.py   per-player season summaries
     vector_db.py            builds the FAISS knowledge base
 evals/                      offline evaluation harness (see evals/README.md)
-tests/                      unit tests: python -m pytest
+collector/                  Docker service that saves raw FPL API data every gameweek (see collector/README.md)
+tests/                      unit tests: uv run pytest
 data/
   raw/                      source data, tracked: historical_gw/ (per-gameweek CSVs, 2020-21 on),
                             FPL_historical_statistics.csv (2016-17 on, not used by the app yet)
   fpl_data.db, index/, logs/  generated, git-ignored
+pyproject.toml, uv.lock     dependencies (uv)
 ```
 
 ## 📄 License

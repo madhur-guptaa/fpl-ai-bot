@@ -1,0 +1,28 @@
+[project]
+name = "fpl-ai-bot"
+version = "0.1.0"
+description = "Local FPL assistant: MLX LLM + FAISS RAG over FPL API data, with code-computed transfer plans"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dependencies = [
+    "mlx-lm>=0.32",                 # make_sampler, GenerationResponse.finish_reason, Gemma 4 / Qwen3.5 support
+    "sentence-transformers>=2.2.0",
+    "faiss-cpu>=1.7.4",
+    "numpy>=1.24.0",
+    "pandas>=2.0.0",
+    "requests>=2.31.0",
+    "gradio>=6.0.0",
+    "tqdm>=4.66.0",
+    "rich>=13.0.0",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.uv]
+package = false   # an app, run from the repo root; nothing to build or install
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
