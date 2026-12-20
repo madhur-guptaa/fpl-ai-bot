@@ -45,6 +45,8 @@ SAMPLED_MANAGERS = int(os.environ.get("SAMPLED_MANAGERS", "100"))
 EXTRA_MANAGERS = [int(x) for x in os.environ.get("EXTRA_MANAGERS", "").replace(" ", "").split(",") if x]
 # A capture with failed requests is retried every pass, up to this many times (96 = one day).
 MAX_ATTEMPTS = int(os.environ.get("MAX_ATTEMPTS", "96"))
+# A capture stops early (and resumes next pass) after this many failed requests in a row.
+MAX_CONSECUTIVE_FAILURES = int(os.environ.get("MAX_CONSECUTIVE_FAILURES", "5"))
 
 log = logging.getLogger("collector")
 
@@ -53,6 +55,15 @@ log = logging.getLogger("collector")
 
 class NotFound(Exception):
     pass
+
+
+class DeadlinePassed(Exception):
+    pass
+
+
+def check_deadline(stop_at):
+    if stop_at and utcnow() >= stop_at:
+        raise DeadlinePassed()
 
 
 class Client:
@@ -68,10 +79,15 @@ class Client:
             time.sleep(wait)
         self._last = time.monotonic()
 
-    def get_bytes(self, path):
-        """GET API + path. Retries 429/5xx/network errors with backoff; 404 raises NotFound."""
+    def get_bytes(self, path, stop_at=None):
+        """GET API + path. Retries 429/5xx/network errors with backoff; 404 raises NotFound.
+
+        With stop_at, raises DeadlinePassed rather than start an attempt, or return a body,
+        after that time, so retries cannot carry a pre-deadline fetch past the deadline.
+        """
         url = f"{API}/{path}"
         for attempt in range(self.retries + 1):
+            check_deadline(stop_at)
             self._throttle()
             self.requests += 1
             try:
@@ -79,6 +95,7 @@ class Client:
                 with urllib.request.urlopen(req, timeout=30) as resp:
                     body = resp.read()
                 json.loads(body)  # FPL serves an HTML/text page while "the game is being updated"
+                check_deadline(stop_at)
                 return body
             except urllib.error.HTTPError as e:
                 if e.code == 404:
@@ -121,28 +138,28 @@ def season_of(events):
     return f"{year}-{(year + 1) % 100:02d}"
 
 
-class DeadlinePassed(Exception):
-    pass
-
-
 def save(client, capture_dir: Path, path: str, name: str, errors: list, stop_at=None):
     """Fetch path into capture_dir/name.json.gz unless it is already there (resume).
 
-    With stop_at, raises DeadlinePassed instead of fetching once that time has passed, so a
-    pre-deadline capture never contains data fetched after the deadline.
+    Returns "ok", "skipped", "404" or "failed". With stop_at, raises DeadlinePassed instead of
+    keeping anything fetched after that time, so a pre capture never holds post-deadline data.
     """
     target = capture_dir / f"{name}.json.gz"
     if target.exists():
-        return
-    if stop_at and utcnow() >= stop_at:
-        raise DeadlinePassed()
+        return "skipped"
+    check_deadline(stop_at)
     try:
-        write_atomic(target, gzip.compress(client.get_bytes(path)))
+        write_atomic(target, gzip.compress(client.get_bytes(path, stop_at=stop_at)))
+        return "ok"
+    except DeadlinePassed:
+        raise
     except NotFound:
         errors.append({"path": path, "error": "404"})
+        return "404"
     except Exception as e:  # keep going; one bad endpoint should not lose the capture
         log.error("failed %s: %s", path, e)
         errors.append({"path": path, "error": str(e)})
+        return "failed"
 
 
 class Season:
@@ -233,9 +250,24 @@ def load_or_build_managers(client, season):
 
 # --------------------------------------------------------------------------- captures
 
+class CaptureAborted(Exception):
+    pass
+
+
 def fetch_capture(client, capture_dir, kind, gw, events, managers, errors, stop_at=None):
+    consecutive_failures = 0
+
     def get(path, name):
-        save(client, capture_dir, path, name, errors, stop_at)
+        """Save one file; give up on the capture after a run of failures (FPL down or blocking us),
+        so one pass cannot stall for hours. The next pass resumes it."""
+        nonlocal consecutive_failures
+        outcome = save(client, capture_dir, path, name, errors, stop_at)
+        if outcome == "failed":
+            consecutive_failures += 1
+        elif outcome != "skipped":  # files already on disk say nothing about FPL right now
+            consecutive_failures = 0
+        if consecutive_failures >= MAX_CONSECUTIVE_FAILURES:
+            raise CaptureAborted(f"{consecutive_failures} requests in a row failed")
 
     get("bootstrap-static/", "bootstrap-static")
     if kind == "pre":
@@ -262,18 +294,23 @@ def fetch_capture(client, capture_dir, kind, gw, events, managers, errors, stop_
         raise ValueError(kind)
 
 
-def run_capture(client, season, kind, gw, events, managers, stop_at=None):
+def run_capture(client, season, kind, gw, events, managers, stop_at=None, managers_error=None):
     """Run (or resume) one capture into <season>/gwNN/<kind>/.
 
     Marked done only when every request succeeded (404s, e.g. a deleted team, are accepted).
     Otherwise an .incomplete marker counts attempts and the next pass fetches only what is
     missing; after MAX_ATTEMPTS it is marked done with its errors listed. A pre capture still
-    running at stop_at (the deadline) stops and is recorded as a partial gap.
+    running at stop_at (the deadline) stops and is recorded as a partial gap. managers=None
+    means the manager list could not be loaded: everything else is fetched and the capture
+    stays incomplete, so the manager files are fetched on a later pass.
     """
     capture_dir = season.gw_dir(gw) / kind
     incomplete = season.marker(gw, kind, "incomplete")
     attempts = 1 + (json.loads(incomplete.read_text())["attempts"] if incomplete.exists() else 0)
     started, before, errors = utcnow(), client.requests, []
+    if managers is None:
+        errors.append({"path": "managers.json", "error": f"manager list unavailable: {managers_error}"})
+        managers = []
     log.info("capture %s gw%d: start, attempt %d (%d managers)", kind, gw, attempts, len(managers))
     try:
         fetch_capture(client, capture_dir, kind, gw, events, managers, errors, stop_at)
@@ -281,6 +318,9 @@ def run_capture(client, season, kind, gw, events, managers, stop_at=None):
         season.record_gap(gw, kind, "deadline passed mid-capture")
         incomplete.unlink(missing_ok=True)
         return
+    except CaptureAborted as e:
+        log.warning("capture %s gw%d: stopped early, %s", kind, gw, e)
+        errors.append({"path": "*", "error": f"aborted: {e}"})
     failed = [e for e in errors if e["error"] != "404"]
     info = {"kind": kind, "gw": gw, "season": season.name, "started": started.isoformat(),
             "finished": utcnow().isoformat(), "attempts": attempts, "requests": client.requests - before,
@@ -324,7 +364,8 @@ def due_tasks(events, now, done, start_gw, pre_hours=PRE_HOURS, post_hours=POST_
             tasks.append(("capture", gw, "post"))
         if e.get("finished") and e.get("data_checked") and not done(gw, "results"):
             tasks.append(("capture", gw, "results"))
-    return tasks
+    # pre captures cannot be recovered after the deadline, so they go before any catch-up work
+    return sorted(tasks, key=lambda t: t[2] != "pre")
 
 
 def heartbeat(status):
@@ -337,16 +378,21 @@ def tick(client):
     start_gw = season.start_gw(events)
     deadlines = {e["id"]: parse_time(e["deadline_time"]) for e in events if e.get("deadline_time")}
     tasks = due_tasks(events, utcnow(), season.is_done, start_gw)
-    managers, failures = None, []
+    managers, managers_error, failures = None, None, []
     for action, gw, kind in tasks:
         try:  # one failing task must not block the others
             if action == "gap":
                 season.record_gap(gw, kind, "missed: deadline passed before the capture ran")
                 continue
-            if managers is None:
-                managers = load_or_build_managers(client, season)
-            run_capture(client, season, kind, gw, events, managers,
-                        stop_at=deadlines[gw] if kind == "pre" else None)
+            if kind in ("pre", "post") and managers is None and managers_error is None:
+                try:  # tried once per pass; a failure leaves those captures incomplete, not blocked
+                    managers = load_or_build_managers(client, season)
+                except Exception as e:
+                    log.exception("could not load the manager list")
+                    managers_error = str(e)
+                    failures.append(f"managers: {e}")
+            run_capture(client, season, kind, gw, events, managers if kind != "results" else [],
+                        stop_at=deadlines[gw] if kind == "pre" else None, managers_error=managers_error)
         except Exception as e:
             log.exception("%s gw%d failed", kind, gw)
             failures.append(f"{kind} gw{gw}: {e}")

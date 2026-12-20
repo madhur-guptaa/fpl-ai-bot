@@ -1,6 +1,6 @@
 #!/bin/sh
-# Install a macOS LaunchAgent that runs backup.sh every Wednesday at 12:00 local time.
-# If the Mac is asleep then, launchd runs it on wake. Re-run to update; uninstall with:
+# Install a macOS LaunchAgent that runs backup.sh daily at 12:00 local time (on wake if the Mac
+# was asleep) and at login. backup.sh itself only copies when the last backup is a week old. Re-run to update; uninstall with:
 #   launchctl bootout gui/$(id -u)/com.fpl-collector.backup && rm ~/Library/LaunchAgents/com.fpl-collector.backup.plist
 set -eu
 LABEL=com.fpl-collector.backup
@@ -15,7 +15,8 @@ cat > "$PLIST" <<PLIST
 <dict>
   <key>Label</key><string>$LABEL</string>
   <key>ProgramArguments</key><array><string>/bin/sh</string><string>$SCRIPT</string></array>
-  <key>StartCalendarInterval</key><dict><key>Weekday</key><integer>3</integer><key>Hour</key><integer>12</integer><key>Minute</key><integer>0</integer></dict>
+  <key>StartCalendarInterval</key><dict><key>Hour</key><integer>12</integer><key>Minute</key><integer>0</integer></dict>
+  <key>RunAtLoad</key><true/>
   <key>StandardOutPath</key><string>$LOG</string>
   <key>StandardErrorPath</key><string>$LOG</string>
 </dict>

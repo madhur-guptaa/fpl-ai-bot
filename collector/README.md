@@ -30,7 +30,10 @@ A `pre` capture is about 1,500 requests (~10 min) and a few MB compressed.
 * Every 15 min it checks what is due. Done markers stop repeats, and files already on disk are
   skipped, so an interrupted or partly failed capture resumes instead of starting over. A
   capture is only marked done when every request succeeded (404s accepted).
-* A `pre` capture stops fetching at the deadline, so it never holds post-deadline data.
+* A `pre` capture stops fetching at the deadline (retries included), so it never holds
+  post-deadline data, and it runs before any catch-up work in the same pass.
+* After 5 failed requests in a row a capture stops and resumes next pass, so an outage or a
+  block cannot stall the collector for hours.
 * Rate-limited (5 requests/s at most), with retries and backoff on errors and on "the game is
   being updated". Generic user agent, no personal details.
 * Health check: unhealthy if the last pass failed or is older than 90 min (`docker ps` shows it).
@@ -58,10 +61,11 @@ docker compose exec collector python collector.py capture pre 17   # force a cap
 
 ## Backup
 
-`collector/install-backup.sh` installs a macOS LaunchAgent that runs `backup.sh` every
-Wednesday at 12:00 (on wake if the Mac was asleep). It rsyncs `home:fpl-collector/data/` to
-`~/fpl-collector-data` incrementally and never deletes locally. Log:
-`~/Library/Logs/fpl-collector-backup.log`; last run: `~/fpl-collector-data/.last_backup`.
-Run one now with `launchctl kickstart gui/$(id -u)/com.fpl-collector.backup`.
+`collector/install-backup.sh` installs a macOS LaunchAgent that runs `backup.sh` daily at
+12:00 (on wake if the Mac was asleep) and at login. It copies once the last backup is 7 days
+old, retrying up to 5 times 2 minutes apart, so a failed week is retried the next day. It
+rsyncs `home:fpl-collector/data/` to `~/fpl-collector-data` incrementally and never deletes
+locally. Log: `~/Library/Logs/fpl-collector-backup.log`; last success:
+`~/fpl-collector-data/.last_backup`. Back up now: `FPL_BACKUP_FORCE=1 collector/backup.sh`.
 
 Run locally without Docker: `DATA_DIR=/tmp/fpl python collector/collector.py once`.
