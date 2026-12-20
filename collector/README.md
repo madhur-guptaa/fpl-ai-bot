@@ -14,7 +14,9 @@ measurement) with whatever pipeline code exists then. Standard library Python, n
 
 Tracked managers are chosen once on first run and frozen in `managers.json`: the top 100 of
 the overall league, plus 100 sampled below them (half log-spaced across rank bands, half
-uniform over ranks), plus any IDs in `EXTRA_MANAGERS`.
+uniform over ranks), plus any IDs in `EXTRA_MANAGERS`. They are chosen once the standings
+exist (after the first scored gameweek) and outside any `pre` window. Until then `pre`
+captures cover only `EXTRA_MANAGERS`, and `post` captures wait so they include everyone.
 
 Layout, one tree per season (a new season starts fresh, with new managers):
 `data/2026-27/gwNN/<capture>/...json.gz` and a marker next to it:

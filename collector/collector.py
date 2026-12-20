@@ -47,6 +47,8 @@ EXTRA_MANAGERS = [int(x) for x in os.environ.get("EXTRA_MANAGERS", "").replace("
 MAX_ATTEMPTS = int(os.environ.get("MAX_ATTEMPTS", "96"))
 # A capture stops early (and resumes next pass) after this many failed requests in a row.
 MAX_CONSECUTIVE_FAILURES = int(os.environ.get("MAX_CONSECUTIVE_FAILURES", "5"))
+# Manager selection must finish this long before a due pre capture's deadline, or it is skipped.
+SELECTION_MARGIN_MINUTES = float(os.environ.get("SELECTION_MARGIN_MINUTES", "30"))
 
 log = logging.getLogger("collector")
 
@@ -94,7 +96,9 @@ class Client:
                 req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": "application/json"})
                 with urllib.request.urlopen(req, timeout=30) as resp:
                     body = resp.read()
-                json.loads(body)  # FPL serves an HTML/text page while "the game is being updated"
+                # while "the game is being updated" FPL may serve HTML, or a 200 with a JSON string
+                if not isinstance(json.loads(body), (dict, list)):
+                    raise ValueError("unexpected response body")
                 check_deadline(stop_at)
                 return body
             except urllib.error.HTTPError as e:
@@ -103,7 +107,7 @@ class Client:
                 if e.code not in (429, 500, 502, 503, 504) or attempt == self.retries:
                     raise
                 reason = f"HTTP {e.code}"
-            except (urllib.error.URLError, TimeoutError, ConnectionError, json.JSONDecodeError) as e:
+            except (urllib.error.URLError, TimeoutError, ConnectionError, ValueError) as e:
                 if attempt == self.retries:
                     raise
                 reason = type(e).__name__
@@ -111,8 +115,8 @@ class Client:
             log.warning("%s on %s, retry %d in %.0fs", reason, path, attempt + 1, backoff)
             time.sleep(backoff)
 
-    def get_json(self, path):
-        return json.loads(self.get_bytes(path))
+    def get_json(self, path, stop_at=None):
+        return json.loads(self.get_bytes(path, stop_at=stop_at))
 
 
 # --------------------------------------------------------------------------- storage
@@ -213,29 +217,32 @@ def sample_pages(total_players, n, skip_top, seed=17):
     return sorted(pages)
 
 
-def load_or_build_managers(client, season):
+def load_or_build_managers(client, season, stop_at=None):
     """The season's tracked managers, chosen once and frozen so weeks are comparable.
 
-    Before the first gameweek there are no ranks, so only EXTRA_MANAGERS are tracked and the
-    selection waits until the standings exist.
+    Returns (ids, ready). Before the first gameweek's standings exist there are no ranks:
+    then only EXTRA_MANAGERS are returned, with ready=False, and selection is tried again on
+    later passes. With stop_at, raises DeadlinePassed rather than run past that time.
     """
     path = season.root / "managers.json"
     if path.exists():
         managers = json.loads(path.read_text())["managers"]
     else:
-        boot = client.get_json("bootstrap-static/")
+        boot = client.get_json("bootstrap-static/", stop_at=stop_at)
         rng = random.Random(17)
         top, sampled = [], []
         for page in range(1, math.ceil(TOP_MANAGERS / PAGE_SIZE) + 1):
-            rows = client.get_json(f"leagues-classic/{OVERALL_LEAGUE}/standings/?page_standings={page}")
+            rows = client.get_json(f"leagues-classic/{OVERALL_LEAGUE}/standings/?page_standings={page}",
+                                   stop_at=stop_at)
             top += [{"entry": r["entry"], "rank_at_selection": r["rank"], "group": "top"}
                     for r in rows["standings"]["results"]]
         top = top[:TOP_MANAGERS]
         if len(top) < TOP_MANAGERS:
             log.info("standings not available yet; tracking only EXTRA_MANAGERS for now")
-            return list(EXTRA_MANAGERS)
+            return list(EXTRA_MANAGERS), False
         for page in sample_pages(boot["total_players"], SAMPLED_MANAGERS, TOP_MANAGERS):
-            rows = client.get_json(f"leagues-classic/{OVERALL_LEAGUE}/standings/?page_standings={page}")
+            rows = client.get_json(f"leagues-classic/{OVERALL_LEAGUE}/standings/?page_standings={page}",
+                                   stop_at=stop_at)
             results = rows["standings"]["results"]
             if results:
                 r = rng.choice(results)
@@ -245,7 +252,7 @@ def load_or_build_managers(client, season):
                                        "managers": managers}, indent=1).encode())
         log.info("%s: selected %d top + %d sampled managers", season.name, len(top), len(sampled))
     ids = [m["entry"] for m in managers]
-    return ids + [i for i in EXTRA_MANAGERS if i not in ids]
+    return ids + [i for i in EXTRA_MANAGERS if i not in ids], True
 
 
 # --------------------------------------------------------------------------- captures
@@ -273,9 +280,15 @@ def fetch_capture(client, capture_dir, kind, gw, events, managers, errors, stop_
     if kind == "pre":
         get("fixtures/", "fixtures")
         boot_file = capture_dir / "bootstrap-static.json.gz"
+        elements = []
         if boot_file.exists():  # else: already in errors, so the capture retries next pass
-            for e in json.loads(gzip.decompress(boot_file.read_bytes()))["elements"]:
-                get(f"element-summary/{e['id']}/", f"element-summary/{e['id']}")
+            try:
+                elements = json.loads(gzip.decompress(boot_file.read_bytes()))["elements"]
+            except (OSError, ValueError, KeyError, TypeError) as e:  # bad body: refetch next pass
+                boot_file.unlink()
+                errors.append({"path": "bootstrap-static/", "error": f"malformed: {e}"})
+        for e in elements:
+            get(f"element-summary/{e['id']}/", f"element-summary/{e['id']}")
         last_gw = max((ev["id"] for ev in events if parse_time(ev["deadline_time"]) < utcnow()), default=None)
         for m in managers:
             get(f"entry/{m}/", f"entry/{m}/entry")
@@ -378,27 +391,47 @@ def tick(client):
     start_gw = season.start_gw(events)
     deadlines = {e["id"]: parse_time(e["deadline_time"]) for e in events if e.get("deadline_time")}
     tasks = due_tasks(events, utcnow(), season.is_done, start_gw)
-    managers, managers_error, failures = None, None, []
+    # Selecting managers (~100 requests) must not eat into a pre capture's window.
+    pre_deadlines = [deadlines[gw] for action, gw, kind in tasks if action == "capture" and kind == "pre"]
+    selection_stop = min(pre_deadlines) - dt.timedelta(minutes=SELECTION_MARGIN_MINUTES) if pre_deadlines else None
+    state = {"managers": None, "ready": False, "error": None}
+    failures, ran = [], []
+
+    def managers():
+        """Load (or select) the managers once per pass; a failure leaves captures incomplete."""
+        if state["managers"] is None and state["error"] is None:
+            try:
+                state["managers"], state["ready"] = load_or_build_managers(client, season, stop_at=selection_stop)
+            except DeadlinePassed:
+                state["error"] = "no time left to select managers before the deadline"
+                log.warning("%s; pre runs without them", state["error"])
+            except Exception as e:
+                log.exception("could not load the manager list")
+                state["error"] = str(e)
+                failures.append(f"managers: {e}")
+        return state["managers"]
+
     for action, gw, kind in tasks:
         try:  # one failing task must not block the others
             if action == "gap":
                 season.record_gap(gw, kind, "missed: deadline passed before the capture ran")
                 continue
-            if kind in ("pre", "post") and managers is None and managers_error is None:
-                try:  # tried once per pass; a failure leaves those captures incomplete, not blocked
-                    managers = load_or_build_managers(client, season)
-                except Exception as e:
-                    log.exception("could not load the manager list")
-                    managers_error = str(e)
-                    failures.append(f"managers: {e}")
-            run_capture(client, season, kind, gw, events, managers if kind != "results" else [],
-                        stop_at=deadlines[gw] if kind == "pre" else None, managers_error=managers_error)
+            ids = [] if kind == "results" else managers()
+            if kind == "post" and ids is not None and not state["ready"]:
+                # recoverable later: wait for the full manager list rather than mark it done without it
+                log.info("post gw%d waits until managers are selected (standings not ready)", gw)
+                continue
+            run_capture(client, season, kind, gw, events, ids,
+                        stop_at=deadlines[gw] if kind == "pre" else None, managers_error=state["error"])
+            ran.append(f"{kind} gw{gw}")
         except Exception as e:
             log.exception("%s gw%d failed", kind, gw)
             failures.append(f"{kind} gw{gw}: {e}")
+    if not pre_deadlines and not (season.root / "managers.json").exists():
+        selection_stop = None
+        managers()  # select as soon as the standings exist, outside any pre window
     nxt = next((e for e in events if e["is_next"]), None)
-    return {"ok": not failures, "season": season.name, "start_gw": start_gw,
-            "ran": [f"{k} gw{g}" for a, g, k in tasks if a == "capture"], "failures": failures,
+    return {"ok": not failures, "season": season.name, "start_gw": start_gw, "ran": ran, "failures": failures,
             "next_gw": nxt and nxt["id"], "next_deadline": nxt and nxt["deadline_time"]}
 
 
@@ -421,7 +454,7 @@ def main():
     if args.cmd == "capture":
         events = client.get_json("bootstrap-static/")["events"]
         season = Season(season_of(events))
-        run_capture(client, season, args.kind, args.gw, events, load_or_build_managers(client, season))
+        run_capture(client, season, args.kind, args.gw, events, load_or_build_managers(client, season)[0])
         return
     while True:
         try:

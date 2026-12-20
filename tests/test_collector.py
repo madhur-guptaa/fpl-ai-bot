@@ -1,5 +1,6 @@
 """Scheduling logic of the data collector (no network)."""
 import datetime as dt
+import gzip
 import json
 
 import pytest
@@ -67,11 +68,13 @@ class FakeClient:
         self.failing = failing if callable(failing) else set(failing)
         self.missing, self.late = set(missing), set(late)
         self.elements, self.events, self.requests, self.fetched = elements, list(events), 0, []
+        self.standings = []  # no ranks yet, as before the first gameweek is scored
 
-    def get_json(self, path):
-        return json.loads(self.get_bytes(path))
+    def get_json(self, path, stop_at=None):
+        return json.loads(self.get_bytes(path, stop_at))
 
     def get_bytes(self, path, stop_at=None):
+        c.check_deadline(stop_at)
         self.requests += 1
         self.fetched.append(path)
         if path in self.late:  # a retry that would have finished after the deadline
@@ -86,6 +89,8 @@ class FakeClient:
         if path == "bootstrap-static/":
             return json.dumps({"elements": [{"id": i} for i in range(1, self.elements + 1)],
                                "events": self.events}).encode()
+        if path.startswith("leagues-classic/"):
+            return json.dumps({"standings": {"results": self.standings}}).encode()
         return b"{}"
 
 
@@ -191,7 +196,7 @@ def test_failed_manager_list_does_not_block_results(season, monkeypatch):
     monkeypatch.setattr(c, "utcnow", lambda: D - dt.timedelta(hours=1))
     calls = []
 
-    def broken(client, s):
+    def broken(client, s, stop_at=None):
         calls.append(1)
         raise ConnectionError("standings down")
 
@@ -200,3 +205,55 @@ def test_failed_manager_list_does_not_block_results(season, monkeypatch):
     assert season.is_done(16, "results")                 # did not need managers
     assert season.marker(17, "pre", "incomplete").exists()  # everything but managers fetched
     assert len(calls) == 1 and not status["ok"]
+
+
+def tick_at(season, monkeypatch, now, events, client):
+    c.write_atomic(season.root / "start_gw", str(events[0]["id"]).encode())
+    monkeypatch.setattr(c, "season_of", lambda ev: "2026-27")
+    monkeypatch.setattr(c, "utcnow", lambda: now)
+    monkeypatch.setattr(c, "EXTRA_MANAGERS", [5])
+    return c.tick(client)
+
+
+def test_gw1_post_waits_for_standings_and_pre_uses_extra_managers(season, monkeypatch):
+    gw1 = event(gw=1)
+    tick_at(season, monkeypatch, D - dt.timedelta(hours=1), [gw1], FakeClient(events=[gw1]))
+    assert season.is_done(1, "pre")
+    assert (season.gw_dir(1) / "pre" / "entry/5/history.json.gz").exists()
+
+    status = tick_at(season, monkeypatch, D + dt.timedelta(hours=2), [gw1], FakeClient(events=[gw1]))
+    assert not season.is_done(1, "post") and status["ran"] == []  # deferred, not marked done
+    assert not (season.root / "managers.json").exists()
+
+
+def test_manager_selection_does_not_run_into_the_pre_deadline(season, monkeypatch):
+    gw17 = event(gw=17)
+    client = FakeClient(events=[gw17])
+    client.standings = [{"entry": i, "rank": i} for i in range(1, 51)]
+    tick_at(season, monkeypatch, D - dt.timedelta(minutes=20), [gw17], client)  # inside the 30-min margin
+    assert not any(path.startswith("leagues-classic/") for path in client.fetched)
+    assert (season.gw_dir(17) / "pre" / "element-summary/2.json.gz").exists()
+    assert season.marker(17, "pre", "incomplete").exists()
+
+
+def test_malformed_saved_bootstrap_is_refetched_not_fatal(season):
+    pre = season.gw_dir(17) / "pre"
+    c.write_atomic(pre / "bootstrap-static.json.gz", gzip.compress(b'"The game is being updated."'))
+    c.run_capture(FakeClient(), season, "pre", 17, EVENTS, [5])
+    assert season.marker(17, "pre", "incomplete").exists()
+    c.run_capture(FakeClient(), season, "pre", 17, EVENTS, [5])
+    assert season.is_done(17, "pre") and (pre / "element-summary/2.json.gz").exists()
+
+
+def test_client_retries_a_non_object_body(monkeypatch):
+    bodies = [b'"The game is being updated."', b'{"ok": 1}']
+
+    class Resp:
+        def __init__(self, body): self.body = body
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def read(self): return self.body
+
+    monkeypatch.setattr(c.urllib.request, "urlopen", lambda req, timeout: Resp(bodies.pop(0)))
+    monkeypatch.setattr(c.time, "sleep", lambda s: None)
+    assert json.loads(c.Client(rate=1000).get_bytes("bootstrap-static/")) == {"ok": 1}
