@@ -83,8 +83,10 @@ def load_snapshot(path: str) -> Snapshot:
     utils.get_current_gw = lambda: data["current_gw"]
     utils.get_next_gw = lambda: data["next_gw"]
 
+    # The squad list is formatting (code under test), so rebuild it from the frozen data
+    # rather than replay the string saved when the snapshot was taken.
     return Snapshot(path=snap_dir, current_gw=data["current_gw"], next_gw=data["next_gw"],
-                    user_team=data["user_team"], user_team_list=data["user_team_list"],
+                    user_team=data["user_team"], user_team_list=utils.format_squad_list(data["user_team"]["player_data"]),
                     user_context=data["user_context"])
 
 

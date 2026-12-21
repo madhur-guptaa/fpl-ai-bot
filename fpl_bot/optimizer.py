@@ -271,3 +271,40 @@ def format_recommendations(plan: List[TransferSuggestion], alternatives: List[Tr
         lines.append(f"Captain{after}: {picks[0]}" + (f". Vice-captain: {picks[1]}" if len(picks) > 1 else "") + ".")
 
     return "\n".join(lines)
+
+
+def _move_row(label: str, s: TransferSuggestion) -> str:
+    return (f"| {label} | {s.out_name} ({s.position}, sells {fmt_money(s.out_sell)}) | "
+            f"{s.in_name} ({s.position}, {s.in_team}) | {fmt_money(s.in_price)} | "
+            f"{s.out_points:.1f} → {s.in_points:.1f} | +{s.gain:.1f} | {fmt_money(s.bank_after)} |")
+
+
+def render_plan_markdown(plan: List[TransferSuggestion], alternatives: List[TransferSuggestion],
+                         captains: pd.DataFrame, bank: int, free_transfers: int, next_gw: int,
+                         horizon: int = DEFAULT_HORIZON, prices_estimated: bool = False) -> str:
+    """
+    The computed plan and captain as markdown, shown to the user above the model's answer.
+    Every number the user acts on comes from here, so the model only has to explain it.
+    """
+    header = "| Move | Sell | Buy | Price | Projected pts (out → in) | XI gain | Bank after |\n|---|---|---|---|---|---|---|"
+    lines = [f"### 📋 Computed plan for GW{next_gw}",
+             f"*{free_transfers} free transfer{'s' if free_transfers != 1 else ''} (estimated), bank "
+             f"{fmt_money(bank)}. Projected points cover GW{next_gw}–GW{next_gw + horizon - 1}; "
+             f"XI gain counts only the best starting XI.*"]
+    if prices_estimated:
+        lines.append("*Some selling prices are estimates (purchase price unknown).*")
+    if plan:
+        lines += ["", header] + [_move_row(str(i), s) for i, s in enumerate(plan, 1)]
+        if len(plan) > 1:
+            lines.append("\n*Make all moves, in this order; each bank figure includes the moves before it.*")
+    else:
+        lines.append(f"\n**No transfer gains at least {MIN_GAIN_PER_TRANSFER:.1f} points: save the free transfer.**")
+    if alternatives:
+        lines += ["", "**Alternatives to move 1** (instead of it, not in addition):", "", header]
+        lines += [_move_row(f"Alt {chr(64 + i)}", s) for i, s in enumerate(alternatives, 1)]
+    if not captains.empty:
+        picks = [f"**{r['name']}** ({r['position']}), {r['next_gw_points']:.1f} projected pts"
+                 for _, r in captains.iterrows()]
+        after = " (after the transfers)" if plan else ""
+        lines.append(f"\n**©️ Captain{after}:** {picks[0]}" + (f" · **Vice:** {picks[1]}" if len(picks) > 1 else ""))
+    return "\n".join(lines)

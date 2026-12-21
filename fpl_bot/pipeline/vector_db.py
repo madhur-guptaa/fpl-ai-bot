@@ -119,7 +119,7 @@ def create_player_status_documents(players_df, teams_df, fixtures_df, team_recor
             doc_text = (
                 f"Player Analysis: {player['name']} ({team_name}, {player['position']}). "
                 f"Price: £{player['price']:.1f}m. Selected by {player['selected_by_percent']}%. "
-                f"Current Form: {player['form']}. Status: {player['status']}. "
+                f"Current Form: {player['form']}. Status: {utils.describe_status(player['status'], player.get('news'))}. "
                 f"Season Stats: {int(player['current_goals'])} goals, {int(player['current_assists'])} assists, {player['total_points']} pts. "
                 f"Advanced Stats: xG {player.get('xG', 'N/A')}, xA {player.get('xA', 'N/A')}. "
                 f"{opponent_info} "

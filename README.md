@@ -10,11 +10,13 @@ FPL API, computes legal, affordable transfers and a captain pick in code, and us
   (FPL's half-of-the-rise rule, using your public transfer history). Free Hit squads revert correctly.
 * **Transfers computed, not guessed:** every suggestion is the same position, affordable from bank +
   selling price, within the 3-per-club limit, available to play, and gains projected points.
-  The LLM presents and explains these options; it does not invent its own.
+  The plan and captain are shown as a code-rendered table above the answer, so every price,
+  projection and gain you act on comes from code; the LLM only explains the picks.
 * **Fixture-aware projections:** points over the next 3 gameweeks from form and points-per-game,
   scaled by each fixture's difficulty, with doubles, blanks, injuries and suspensions handled.
-* **Grounded answers:** opponents, prices and stats are injected into the prompt, and the model is
-  told to decline when the answer isn't in its context.
+* **Grounded answers:** opponents, prices, stats and each player's availability (FPL's status and
+  news: injuries, suspensions, departures) are injected into the prompt, and the model is told to
+  decline when the answer isn't in its context.
 * **Clean reasoning-model output:** the chain of thought is hidden; you see a progress line, then the
   answer. Running out of tokens or a truncated answer is reported, not shown as a broken reply.
 * **Measurable:** an offline eval harness scores any model on your frozen squad (see [Evals](#-evaluating-models)).

@@ -52,6 +52,7 @@ Generated from the snapshot's own data, so each has a known right answer:
 | `routed_correctly` | keyword routing sent the question to the wrong prompt |
 | `grounded_names` | a player named in the answer is not in the context |
 | `grounded_numbers` | a decimal in the answer (price, xG, points) is not in the context |
+| `numbers_attributed` | a number is tied to a player the context doesn't give it for (e.g. one player's form quoted for another), or a "form N" claim doesn't match that player's form |
 | `expected_facts` | the known right answer is missing |
 | `abstains` | it answered a question the context can't support |
 | `top_transfer_presented` | "help with transfers": the best computed transfer is missing |
@@ -59,6 +60,10 @@ Generated from the snapshot's own data, so each has a known right answer:
 | `no_invented_targets` | it recommends a player outside the squad and the computed options |
 | `captain_correct` | transfer/captain questions: the computed captain isn't named |
 | `has_sections` | "help with transfers": the advice format is missing a section |
+
+Checks score the model's text only. In the app, the code-rendered plan table is shown above it;
+the eval saves that table per run as `rendered_plan`. A snapshot's squad list is rebuilt from its
+frozen database when loaded, so changes to its format are evaluated on old snapshots too.
 
 Snapshots contain your squad and rank, and results contain answers about them, so both
 folders are git-ignored.

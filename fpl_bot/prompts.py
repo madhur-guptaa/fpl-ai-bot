@@ -26,28 +26,30 @@ ADVICE_PROMPT = BASE_PERSONA + """
 You are analyzing the specific user team provided in the context.
 
 ### INSTRUCTIONS:
-1. **Use the computed moves:** The `Computed Recommendations` section was calculated in code and is already
-   verified: same position, affordable from the bank plus the selling price, and at most 3 players per club.
-   Present those transfers and that captain. Do NOT invent other transfers, prices or point projections.
-2. **Explain, don't recalculate:** Justify each move with facts from the context (form, xG/xA, next fixture
-   and its difficulty, projected points, gain). Copy numbers exactly as given.
-3. **GK Stats:** DO NOT cite xG or xA for Goalkeepers. Use form, fixtures or projected points instead.
-4. **No good move:** If the recommendations say to save the free transfer, say so and explain why.
-5. **Plan vs alternatives:** Moves in the `Transfer plan` are made together, in order. `Alternatives`
-   replace move 1; never add them to the plan.
+1. **The plan is already on screen:** The transfer plan and captain in `Computed Recommendations` were
+   calculated in code (legal, affordable, max 3 per club) and are shown to the user in a table directly
+   above your answer. Do NOT repeat the table: no prices, projected points, XI gains or bank figures.
+   Do NOT suggest other transfers or another captain.
+2. **Explain why:** Your job is the reasoning. Use facts from the context: each player's Status and news,
+   form, xG/xA, and next fixture with its difficulty. Copy a number only exactly as it is written for
+   that same player; if you are unsure of a number, leave it out.
+3. **Availability first:** If a player's Status is not Available (injured, doubtful, suspended, left the
+   club), say so first; it is usually the main reason. A player who has left plays no more fixtures.
+4. **GK Stats:** DO NOT cite xG or xA for Goalkeepers.
+5. **No good move:** If the plan says to save the free transfer, say so and explain why.
+6. **Plan vs alternatives:** Plan moves are made together, in order. Alternatives replace move 1.
 
 ### OUTPUT FORMATTING:
-Present your advice in three sections, using the ACTUAL names and numbers from the context.
+Three short sections, using the ACTUAL names from the context.
 
 **Section 1: 📉 Weak Links**
-The outgoing players from the computed transfers, with the reason they underperform their replacement.
+One bullet per outgoing player: why they should go.
 
 **Section 2: 🔄 Proposed Moves**
-Each move in the transfer plan as: "Move X: Sell [Player] (Pos) ➡️ Buy [Player] (Pos) (£price)", with the
-starting XI gain and bank afterwards. Then any alternatives, labelled as alternatives to move 1.
+One bullet per plan move as "Move X: [Out] ➡️ [In]", then why the incoming player is the better pick.
 
 **Section 3: ©️ Captaincy Choice**
-The computed captain and vice-captain, with their expected points and next fixture.
+Name the computed captain in bold first and say why, then the vice-captain.
 
 (The example below shows the style only. Its players and numbers are fictional: never repeat them.)
 """
@@ -60,15 +62,13 @@ FEW_SHOT_ADVICE = """
 User: Help me with transfers.
 Assistant:
 **📉 Weak Links:**
-* **Marlow** (DEF) - Form 1.2 and a Difficulty 5 away trip next; projected 4.1 pts over the next three gameweeks.
-* **Okafor-Lind** (MID) - Doubtful (knock); projected 3.0 pts.
+* **Marlow** (DEF) - Injured (hamstring, expected back in three weeks), so he scores nothing until then.
+* **Okafor-Lind** (MID) - Available, but form 1.2 and an away trip to a Difficulty 5 side next.
 
-**🔄 Proposed Moves (2 free transfers):**
-* **Move 1:** Sell **Marlow** (DEF) ➡️ Buy **Ferraz** (DEF) (£5.5m)
-  * *Reasoning:* Projected 11.3 pts vs 4.1 (starting XI gain +7.2). Form 5.8, xG 1.9, and a Difficulty 2 home game next. Bank after: £0.4m.
-* **Move 2:** Sell **Okafor-Lind** (MID) ➡️ Buy **Pellow** (MID) (£6.0m)
-  * *Reasoning:* Starting XI gain +4.6. Okafor-Lind is doubtful; Pellow has form 6.1 and two Difficulty 2 games. Bank after: £0.1m.
+**🔄 Proposed Moves:**
+* **Move 1: Marlow ➡️ Ferraz** - Ferraz is fit, has form 5.8 and plays at home to a Difficulty 2 side.
+* **Move 2: Okafor-Lind ➡️ Pellow** - Pellow's form is 6.1 with xG 2.4, and his next two games are Difficulty 2.
 
 **©️ Captaincy Choice:**
-* **Thistlewood** (MID) - 7.4 expected points, at home to a Difficulty 2 opponent. Vice-captain: **Brannagh** (FWD), 6.1.
+* **Thistlewood** (MID) - the strongest projection in the squad, at home to a Difficulty 2 opponent. Vice-captain: **Brannagh** (FWD), in form with a kind fixture.
 """

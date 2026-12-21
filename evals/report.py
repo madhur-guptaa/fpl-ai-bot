@@ -13,7 +13,8 @@ from typing import Any, Dict, List
 from rich.console import Console
 from rich.table import Table
 
-CHECK_ORDER = ["completed", "routed_correctly", "grounded_names", "grounded_numbers", "expected_facts",
+CHECK_ORDER = ["completed", "routed_correctly", "grounded_names", "grounded_numbers", "numbers_attributed",
+               "expected_facts",
                "abstains", "top_transfer_presented", "top_sell_presented", "no_invented_targets", "captain_correct", "has_sections"]
 
 

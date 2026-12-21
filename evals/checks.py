@@ -5,7 +5,7 @@ or the answer computed in code, so no judge model is needed.
 """
 import re
 from dataclasses import dataclass
-from typing import Iterable, List, Optional, Set
+from typing import Dict, Iterable, List, Optional, Set
 
 from fpl_bot.utils import REASONING_MARKERS
 
@@ -24,6 +24,13 @@ TEAM_ALIASES = {
     "Man City": ["Manchester City"], "Nott'm Forest": ["Nottingham Forest", "Nott'm Forest", "Forest"],
     "Wolves": ["Wolverhampton"], "Newcastle": ["Newcastle United"], "Brighton": ["Brighton & Hove Albion"],
 }
+# Answer split into claims: lines, and sentences (a full stop then a capital, bullet or bold).
+SEGMENT_SPLIT = re.compile(r"\n+|(?<=[.!?])\s+(?=[A-Z*•\-])")
+# Context split into per-player chunks: lines and '---'-separated documents.
+CONTEXT_SPLIT = re.compile(r"\n|---")
+# A sentence opening with a pronoun continues the previous sentence's subject.
+PRONOUN_START = re.compile(r"^\W*(?:he|his|him|she|her|they|their|them)\b", re.IGNORECASE)
+FORM_CLAIM = re.compile(r"\bform(?:\s+(?:of|is|at|was|rating))?[:\s]+(-?\d+(?:\.\d+)?)\b", re.IGNORECASE)
 WARNING_PREFIX = "⚠️ The model"
 MIN_NAME_LENGTH = 4  # shorter web names (e.g. 'Ings') collide with ordinary words too often
 
@@ -48,6 +55,61 @@ def names_in(text: str, all_names: Iterable[str]) -> Set[str]:
     """Player names (case-sensitive, whole words; 'Lewis' does not match inside 'Lewis-Potter') in `text`."""
     return {n for n in all_names
             if len(n) >= MIN_NAME_LENGTH and re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", text)}
+
+
+def name_variants(all_names: Iterable[str]) -> Dict[str, str]:
+    """How a player may be written -> the FPL web name: 'B.Fernandes' is also 'Fernandes'."""
+    variants = {}
+    for n in all_names:
+        for v in (n, n.split(".")[-1]):
+            if len(v) >= MIN_NAME_LENGTH:
+                variants.setdefault(v, n)
+    return variants
+
+
+def _players_in(text: str, variants: Dict[str, str]) -> Set[str]:
+    return {variants[v] for v in names_in(text, variants)}
+
+
+def misattributed_numbers(answer: str, context: str, all_names: Iterable[str]) -> List[str]:
+    """
+    Numbers the answer ties to a player that the context does not give for that player.
+
+    For each claim (line or sentence) naming players, every decimal in it must appear in a
+    context chunk about one of those players, and a 'form N' claim must equal a form value
+    given for them. A claim opening with a pronoun ("His xG of ...") also counts the players
+    of the claim before it in the same line. Catches right-number-wrong-player errors that grounded_numbers (any
+    match anywhere in the context) lets through.
+    """
+    variants = name_variants(all_names)
+    chunks: Dict[str, List[str]] = {}
+    for chunk in CONTEXT_SPLIT.split(context):
+        for player in _players_in(chunk, variants):
+            chunks.setdefault(player, []).append(chunk)
+
+    problems = []
+    for line in answer.split("\n"):
+        previous: Set[str] = set()
+        for claim in SEGMENT_SPLIT.split(line):
+            players = _players_in(claim, variants)
+            if PRONOUN_START.match(claim):
+                players |= previous
+            previous = players or previous
+            problems += _claim_problems(claim, players, chunks)
+    return sorted(set(problems))
+
+
+def _claim_problems(claim: str, players: Set[str], chunks: Dict[str, List[str]]) -> List[str]:
+    problems: List[str] = []
+    if players:
+        pool = "\n".join(c for p in players for c in chunks.get(p, []))
+        known = set(DECIMAL_PATTERN.findall(pool))
+        who = "/".join(sorted(players))
+        problems += [f"{n} ({who})" for n in DECIMAL_PATTERN.findall(claim) if n not in known]
+        forms = {float(v) for v in FORM_CLAIM.findall(pool)}
+        problems += [f"form {v} ({who})" for v in FORM_CLAIM.findall(claim)
+                     if forms and float(v) not in forms and f"{v} ({who})" not in problems]
+    return problems
 
 
 def _mentions(answer_lower: str, fact: str) -> bool:
@@ -92,6 +154,9 @@ def run_checks(case: Case, gen: Generation, intent: str, context: str, all_names
     numbers_context = set(DECIMAL_PATTERN.findall(context))
     invented = sorted(set(DECIMAL_PATTERN.findall(answer)) - numbers_context)
     results.append(CheckResult("grounded_numbers", not invented, ", ".join(invented)))
+
+    misattributed = misattributed_numbers(answer, context, all_names)
+    results.append(CheckResult("numbers_attributed", not misattributed, ", ".join(misattributed)))
 
     if case.expect_all:
         missing = [e for e in case.expect_all if not _mentions(lower, e)]
