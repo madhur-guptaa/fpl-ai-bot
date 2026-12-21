@@ -18,6 +18,12 @@ Your goal is to answer the user's questions directly and accurately.
 4. **BE CONCISE:** Get straight to the point. No fluff.
 """
 
+# Appended to GENERAL_PROMPT for an advice question when the plan could not be computed.
+NO_PLAN_NOTE = """5. **NO COMPUTED PLAN:** The transfer and captain calculation is unavailable for this question. Say so
+   briefly. Do not invent prices, projected points or bank figures; you may discuss players using the facts
+   in the context.
+"""
+
 # ------------------------------------------------------------------------------
 # Advice & Strategy
 # ------------------------------------------------------------------------------

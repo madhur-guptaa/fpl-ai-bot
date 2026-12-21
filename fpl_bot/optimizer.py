@@ -303,7 +303,7 @@ def render_plan_markdown(plan: List[TransferSuggestion], alternatives: List[Tran
         lines += ["", "**Alternatives to move 1** (instead of it, not in addition):", "", header]
         lines += [_move_row(f"Alt {chr(64 + i)}", s) for i, s in enumerate(alternatives, 1)]
     if not captains.empty:
-        picks = [f"**{r['name']}** ({r['position']}), {r['next_gw_points']:.1f} projected pts"
+        picks = [f"**{r['name']}** ({r['position']}), {r['next_gw_points']:.1f} projected pts in GW{next_gw}"
                  for _, r in captains.iterrows()]
         after = " (after the transfers)" if plan else ""
         lines.append(f"\n**©️ Captain{after}:** {picks[0]}" + (f" · **Vice:** {picks[1]}" if len(picks) > 1 else ""))

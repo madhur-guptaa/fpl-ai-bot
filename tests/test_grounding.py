@@ -4,7 +4,7 @@ import sqlite3
 import pandas as pd
 
 from evals import checks
-from fpl_bot import config, optimizer, utils
+from fpl_bot import assistant, config, optimizer, prompts, utils
 
 CONTEXT = """Tarkowski (DEF) | Sells: £6.1m | Status: Available | Form: 2.0 | xG: 0.00
 Hughes (DEF) | Status: Available | Form: 1.7 | xG: 0.10
@@ -40,7 +40,7 @@ def test_rendered_plan_has_every_move_and_the_captain():
                              {"player_id": 3, "name": "Wirtz", "position": "MID", "next_gw_points": 6.4}])
     md = optimizer.render_plan_markdown([move], [], captains, bank=10, free_transfers=5, next_gw=17)
     assert "| 1 | Tarkowski (DEF, sells £6.1m) | Hill (DEF, Bournemouth) | £4.5m | 4.2 → 17.1 | +12.9 | £2.6m |" in md
-    assert "**Hill** (DEF), 6.7 projected pts · **Vice:** **Wirtz** (MID), 6.4 projected pts" in md
+    assert "**Hill** (DEF), 6.7 projected pts in GW17 · **Vice:** **Wirtz** (MID), 6.4 projected pts in GW17" in md
     assert "GW17–GW19" in md
 
 
@@ -72,3 +72,34 @@ def test_pronoun_sentence_belongs_to_the_previous_subject():
     answer = "* **Move 1: Tarkowski ➡️ Hill** - Hill is in form. His form of 6.5 beats Tarkowski."
     assert checks.misattributed_numbers(answer, CONTEXT, NAMES) == []
     assert checks.misattributed_numbers("* Tarkowski: form 6.5.", CONTEXT, NAMES) == ["6.5 (Tarkowski)"]
+
+
+class _FakeFaiss:
+    def query_context(self, *args, **kwargs):
+        return ["doc"]
+
+
+def _bundle(message, monkeypatch, tmp_path, plan="PLAN TABLE", next_gw=17):
+    monkeypatch.setattr(config, "DB_NAME", str(tmp_path / "fpl.db"))
+    monkeypatch.setattr(utils, "get_chip_strategy_advice", lambda *a: "")
+    monkeypatch.setattr(assistant.FPLService, "get_transfer_context",
+                        staticmethod(lambda *a: ("computed moves", [], ["Hill"], plan)))
+    return assistant.build_prompt(message, [], "Balanced", {"player_data": []}, "", "", next_gw, _FakeFaiss())
+
+
+def test_plan_table_only_for_advice_questions(monkeypatch, tmp_path):
+    advice = _bundle("Who should I transfer in?", monkeypatch, tmp_path)
+    assert advice.rendered_plan == "PLAN TABLE" and prompts.ADVICE_PROMPT in advice.messages[0]["content"]
+    general = _bundle("How many goals has Saka scored?", monkeypatch, tmp_path)
+    fixture = _bundle("Who does Haaland play next in the fixture list?", monkeypatch, tmp_path)
+    for bundle in (general, fixture):
+        assert bundle.rendered_plan == "" and prompts.ADVICE_PROMPT not in bundle.messages[0]["content"]
+    assert "computed moves" in str(fixture.messages)  # still in context as text
+
+
+def test_advice_without_a_plan_shows_a_notice_and_drops_the_table_prompt(monkeypatch, tmp_path):
+    for bundle in (_bundle("Who should I transfer in?", monkeypatch, tmp_path, plan=""),
+                   _bundle("Who should I transfer in?", monkeypatch, tmp_path, next_gw=None)):
+        assert bundle.rendered_plan == assistant.PLAN_UNAVAILABLE
+        assert prompts.ADVICE_PROMPT not in bundle.messages[0]["content"]
+        assert prompts.NO_PLAN_NOTE in bundle.messages[0]["content"]

@@ -325,6 +325,7 @@ class PromptBundle:
 
 
 FIXTURE_KEYWORDS = ["fixture", "schedule", "run", "easy", "easier", "easiest", "difficult", "difficulty"]
+PLAN_UNAVAILABLE = "⚠️ *Couldn't compute a transfer plan right now (no squad or gameweek data). The answer below is general.*"
 ADVICE_KEYWORDS = [
     "transfer", "change", "sell", "buy", "captain", "captaincy", "wildcard", "chip", "replace",
     "optimize", "optimise", "fix", "move", "suggestion", "recommend", "recommendation", "pick",
@@ -358,10 +359,6 @@ def build_prompt(message: str, history: List[Dict[str, Any]], risk_level: str, u
     """Route the question, gather context and assemble the chat messages. No model calls."""
     # 1. Intent Determination & Prompt Selection
     intent = classify_intent(message)
-    if intent == "player_advice":
-        system_prompt = f"{prompts.ADVICE_PROMPT}\n\n### EXAMPLES:{prompts.FEW_SHOT_ADVICE}"
-    else:
-        system_prompt = prompts.GENERAL_PROMPT
     logger.info(f"🎯 Intent: {intent}")
 
     # 2. Computed recommendations
@@ -379,6 +376,18 @@ def build_prompt(message: str, history: List[Dict[str, Any]], risk_level: str, u
             chip_advice = utils.get_chip_strategy_advice(user_team.get("player_data", []), next_gw)
         except Exception as e:
             logger.warning(f"⚠️ Advice retrieval warning: {e}")
+
+    # The table is shown only with ADVICE_PROMPT, which tells the model it is on screen. Other intents
+    # still get the computed moves as context text. Without a plan, the advice prompt (which forbids
+    # numbers because "the table has them") would leave the user with no plan at all.
+    if intent == "player_advice" and rendered_plan:
+        system_prompt = f"{prompts.ADVICE_PROMPT}\n\n### EXAMPLES:{prompts.FEW_SHOT_ADVICE}"
+    elif intent == "player_advice":
+        system_prompt = prompts.GENERAL_PROMPT + prompts.NO_PLAN_NOTE
+        rendered_plan = PLAN_UNAVAILABLE
+    else:
+        system_prompt = prompts.GENERAL_PROMPT
+        rendered_plan = ""
 
     # 3. Semantic Search (Static RAG)
     try:
