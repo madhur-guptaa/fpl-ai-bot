@@ -63,11 +63,11 @@ User: Help me with transfers.
 Assistant:
 **📉 Weak Links:**
 * **Marlow** (DEF) - Injured (hamstring, expected back in three weeks), so he scores nothing until then.
-* **Okafor-Lind** (MID) - Available, but form 1.2 and an away trip to a Difficulty 5 side next.
+* **Okafor-Lind** (MID) - Available, but his form is the lowest in the midfield and he travels to a Difficulty 5 side next.
 
 **🔄 Proposed Moves:**
-* **Move 1: Marlow ➡️ Ferraz** - Ferraz is fit, has form 5.8 and plays at home to a Difficulty 2 side.
-* **Move 2: Okafor-Lind ➡️ Pellow** - Pellow's form is 6.1 with xG 2.4, and his next two games are Difficulty 2.
+* **Move 1: Marlow ➡️ Ferraz** - Ferraz is fit, in strong form and plays at home to a Difficulty 2 side.
+* **Move 2: Okafor-Lind ➡️ Pellow** - Pellow's form and xG are well ahead of Okafor-Lind's, and his next two games are Difficulty 2.
 
 **©️ Captaincy Choice:**
 * **Thistlewood** (MID) - the strongest projection in the squad, at home to a Difficulty 2 opponent. Vice-captain: **Brannagh** (FWD), in form with a kind fixture.

@@ -150,6 +150,19 @@ an 8,192-token budget is the most faithful (no invented numbers in 54 answers) b
 `MAX_NEW_TOKENS` in `fpl_bot/config.py` to use it. Qwen3.5 invents numbers with thinking off and
 rarely finishes with it on. Samples are small: a few points' difference is noise.
 
+**Grounding changes** (R1, GW16 + leader's squad, 54 answers; old prompt rescored with today's
+checks). The plan table is now rendered by code, the model only explains it, the squad list
+carries status and news, and the prompt's example has no numbers to copy. `numbers_attributed`
+is the stricter check: each number must belong to the player it is written next to.
+
+| Prompt | All checks passed | Numbers grounded | Numbers attributed | Advice answer, median |
+|---|---|---|---|---|
+| Before (model writes the plan) | 80% | 93% | 81% | 23 s |
+| **After** | **94%** | **100%** | **98%** | **18 s** |
+
+The one remaining attribution error quotes a teammate's form. Descriptive words ("tough
+fixture" for difficulty 3) are not checked yet.
+
 ## 🗂️ Project structure
 
 ```
