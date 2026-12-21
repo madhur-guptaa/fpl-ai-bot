@@ -326,11 +326,16 @@ class PromptBundle:
 
 FIXTURE_KEYWORDS = ["fixture", "schedule", "run", "easy", "easier", "easiest", "difficult", "difficulty"]
 PLAN_UNAVAILABLE = "⚠️ *Couldn't compute a transfer plan right now (no squad or gameweek data). The answer below is general.*"
+# Words that mean transfer or captaincy help. Generic words ('who', 'best', 'start', 'pick') are
+# not enough on their own: "Who has the highest xG?" is a stat question, not a request for a plan.
 ADVICE_KEYWORDS = [
-    "transfer", "change", "sell", "buy", "captain", "captaincy", "wildcard", "chip", "replace",
-    "optimize", "optimise", "fix", "move", "suggestion", "recommend", "recommendation", "pick",
-    "who", "whom", "best", "option", "trade", "bench", "start", "starting",
+    "transfer", "sell", "buy", "captain", "captaincy", "wildcard", "chip", "replace", "optimize", "optimise",
+    "suggestion", "recommend", "recommendation", "trade", "bench", "upgrade", "downgrade",
 ]
+# "Who should I start?", "Should I keep Saka?", "Bring in a midfielder", "Get Salah out", "my team".
+ADVICE_PHRASES = re.compile(
+    r"\bshould i\b|\b(?:bring|get|ship|swap|take)\b(?:\s+\S+){0,2}?\s+(?:in|out)\b|\bmy (?:team|squad)\b",
+    re.IGNORECASE)
 
 
 def _mentions_any(text: str, keywords: List[str]) -> bool:
@@ -341,7 +346,7 @@ def _mentions_any(text: str, keywords: List[str]) -> bool:
 
 def wants_advice(message: str) -> bool:
     """Whether the question asks for transfer or captaincy help (computed recommendations apply)."""
-    return _mentions_any(message, ADVICE_KEYWORDS)
+    return _mentions_any(message, ADVICE_KEYWORDS) or ADVICE_PHRASES.search(message) is not None
 
 
 def classify_intent(message: str) -> str:

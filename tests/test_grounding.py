@@ -91,7 +91,7 @@ def test_plan_table_only_for_advice_questions(monkeypatch, tmp_path):
     advice = _bundle("Who should I transfer in?", monkeypatch, tmp_path)
     assert advice.rendered_plan == "PLAN TABLE" and prompts.ADVICE_PROMPT in advice.messages[0]["content"]
     general = _bundle("How many goals has Saka scored?", monkeypatch, tmp_path)
-    fixture = _bundle("Who does Haaland play next in the fixture list?", monkeypatch, tmp_path)
+    fixture = _bundle("Who should I bring in for a good fixture run?", monkeypatch, tmp_path)
     for bundle in (general, fixture):
         assert bundle.rendered_plan == "" and prompts.ADVICE_PROMPT not in bundle.messages[0]["content"]
     assert "computed moves" in str(fixture.messages)  # still in context as text
@@ -103,3 +103,12 @@ def test_advice_without_a_plan_shows_a_notice_and_drops_the_table_prompt(monkeyp
         assert bundle.rendered_plan == assistant.PLAN_UNAVAILABLE
         assert prompts.ADVICE_PROMPT not in bundle.messages[0]["content"]
         assert prompts.NO_PLAN_NOTE in bundle.messages[0]["content"]
+
+
+def test_exact_web_name_beats_a_short_form_and_shared_short_forms_mean_everyone():
+    names = {"Williams", "B.Williams", "N.Williams", "R.Ait-Nouri", "J.Ait-Nouri"}
+    variants = checks.name_variants(names)
+    assert variants["Williams"] == {"Williams"}
+    assert variants["Ait-Nouri"] == {"R.Ait-Nouri", "J.Ait-Nouri"}
+    ctx = "Williams (DEF) | Form: 4.1\n---\nB.Williams (DEF) | Form: 2.2"
+    assert checks.misattributed_numbers("Williams has form 2.2.", ctx, names) == ["2.2 (Williams)"]

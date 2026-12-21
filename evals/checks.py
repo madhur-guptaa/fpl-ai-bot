@@ -52,23 +52,30 @@ class Generation:
 
 
 def names_in(text: str, all_names: Iterable[str]) -> Set[str]:
-    """Player names (case-sensitive, whole words; 'Lewis' does not match inside 'Lewis-Potter') in `text`."""
+    """
+    Player names (case-sensitive, whole words) in `text`: 'Lewis' does not match inside 'Lewis-Potter',
+    nor 'Williams' inside 'B.Williams'.
+    """
     return {n for n in all_names
-            if len(n) >= MIN_NAME_LENGTH and re.search(rf"(?<![\w-]){re.escape(n)}(?![\w-])", text)}
+            if len(n) >= MIN_NAME_LENGTH and re.search(rf"(?<![\w.-]){re.escape(n)}(?![\w-])", text)}
 
 
-def name_variants(all_names: Iterable[str]) -> Dict[str, str]:
-    """How a player may be written -> the FPL web name: 'B.Fernandes' is also 'Fernandes'."""
-    variants = {}
-    for n in all_names:
-        for v in (n, n.split(".")[-1]):
-            if len(v) >= MIN_NAME_LENGTH:
-                variants.setdefault(v, n)
+def name_variants(all_names: Iterable[str]) -> Dict[str, Set[str]]:
+    """
+    How a player may be written -> the FPL web names it can mean: 'B.Fernandes' is also 'Fernandes'.
+    An exact web name means only that player; a short form shared by several players means all of them.
+    """
+    names = [n for n in all_names if len(n) >= MIN_NAME_LENGTH]
+    variants: Dict[str, Set[str]] = {n: {n} for n in names}
+    for n in names:
+        short = n.split(".")[-1]
+        if short != n and len(short) >= MIN_NAME_LENGTH and short not in names:
+            variants.setdefault(short, set()).add(n)
     return variants
 
 
-def _players_in(text: str, variants: Dict[str, str]) -> Set[str]:
-    return {variants[v] for v in names_in(text, variants)}
+def _players_in(text: str, variants: Dict[str, Set[str]]) -> Set[str]:
+    return set().union(*(variants[v] for v in names_in(text, variants)))
 
 
 def misattributed_numbers(answer: str, context: str, all_names: Iterable[str]) -> List[str]:
