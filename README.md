@@ -157,7 +157,7 @@ is the stricter check: each number must belong to the player it is written next 
 
 | Prompt | All checks passed | Numbers grounded | Numbers attributed | Advice answer, median |
 |---|---|---|---|---|
-| Before (model writes the plan) | 80% | 93% | 81% | 23 s |
+| Before (model writes the plan) | 80% | 93% | 81% | 19 s |
 | **After** | **94%** | **100%** | **98%** | **18 s** |
 
 The one remaining attribution error quotes a teammate's form. Descriptive words ("tough
