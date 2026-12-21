@@ -190,15 +190,16 @@ class FPLService:
     @staticmethod
     def get_transfer_context(conn: sqlite3.Connection, next_gw: int, faiss_service: FAISSService,
                              user_team: Dict[str, Any]
-                             ) -> Tuple[str, List[optimizer.TransferSuggestion], List[str]]:
+                             ) -> Tuple[str, List[optimizer.TransferSuggestion], List[str], str]:
         """
         Computes legal, affordable transfers and captaincy in code (optimizer), then
         attaches the incoming players' status documents so the LLM can explain them.
-        Returns (prompt text, plan moves followed by any alternatives, captain names best first).
+        Returns (prompt text, plan moves followed by any alternatives, captain names best first,
+        the plan as markdown for the user).
         """
         squad_records = user_team.get("player_data", [])
         if not squad_records:
-            return "No squad loaded.", [], []
+            return "No squad loaded.", [], [], ""
 
         players_df = pd.read_sql_query(
             "SELECT player_id, name, team_id, position, price, status, form, points_per_game FROM players",
@@ -221,9 +222,11 @@ class FPLService:
                             if s.out_id != plan[0].out_id and s.gain >= optimizer.MIN_GAIN_PER_TRANSFER][:2]
         captains = optimizer.suggest_captains(
             squad_after, optimizer.project_points(players_df, fixtures_df, next_gw, horizon=1))
+        prices_estimated = user_team.get("prices_estimated", False)
         summary = optimizer.format_recommendations(
-            plan, alternatives, captains, bank, free_transfers, next_gw,
-            prices_estimated=user_team.get("prices_estimated", False))
+            plan, alternatives, captains, bank, free_transfers, next_gw, prices_estimated=prices_estimated)
+        rendered = optimizer.render_plan_markdown(
+            plan, alternatives, captains, bank, free_transfers, next_gw, prices_estimated=prices_estimated)
         suggestions = plan + alternatives
         logger.info(f"🎯 Computed transfers ({free_transfers} free): "
                     f"{[(s.out_name, s.in_name, s.gain) for s in suggestions]}")
@@ -231,7 +234,7 @@ class FPLService:
         target_docs = faiss_service.get_player_docs([s.in_id for s in suggestions])
         if target_docs:
             summary += "\n\nIncoming player details:\n" + "\n---\n".join(target_docs)
-        return summary, suggestions, list(captains["name"])
+        return summary, suggestions, list(captains["name"]), rendered
 
 
 # ------------------------------------------------------------------------------
@@ -318,14 +321,21 @@ class PromptBundle:
     intent: str
     transfers: List[optimizer.TransferSuggestion] = field(default_factory=list)
     captains: List[str] = field(default_factory=list)
+    rendered_plan: str = ""  # code-rendered plan and captain, shown above the model's answer
 
 
 FIXTURE_KEYWORDS = ["fixture", "schedule", "run", "easy", "easier", "easiest", "difficult", "difficulty"]
+PLAN_UNAVAILABLE = "⚠️ *Couldn't compute a transfer plan right now (no squad or gameweek data). The answer below is general.*"
+# Words that mean transfer or captaincy help. Generic words ('who', 'best', 'start', 'pick') are
+# not enough on their own: "Who has the highest xG?" is a stat question, not a request for a plan.
 ADVICE_KEYWORDS = [
-    "transfer", "change", "sell", "buy", "captain", "captaincy", "wildcard", "chip", "replace",
-    "optimize", "optimise", "fix", "move", "suggestion", "recommend", "recommendation", "pick",
-    "who", "whom", "best", "option", "trade", "bench", "start", "starting",
+    "transfer", "sell", "buy", "captain", "captaincy", "wildcard", "chip", "replace", "optimize", "optimise",
+    "suggestion", "recommend", "recommendation", "trade", "bench", "upgrade", "downgrade",
 ]
+# "Who should I start?", "Should I keep Saka?", "Bring in a midfielder", "Get Salah out", "my team".
+ADVICE_PHRASES = re.compile(
+    r"\bshould i\b|\b(?:bring|get|ship|swap|take)\b(?:\s+\S+){0,2}?\s+(?:in|out)\b|\bmy (?:team|squad)\b",
+    re.IGNORECASE)
 
 
 def _mentions_any(text: str, keywords: List[str]) -> bool:
@@ -336,7 +346,7 @@ def _mentions_any(text: str, keywords: List[str]) -> bool:
 
 def wants_advice(message: str) -> bool:
     """Whether the question asks for transfer or captaincy help (computed recommendations apply)."""
-    return _mentions_any(message, ADVICE_KEYWORDS)
+    return _mentions_any(message, ADVICE_KEYWORDS) or ADVICE_PHRASES.search(message) is not None
 
 
 def classify_intent(message: str) -> str:
@@ -354,26 +364,35 @@ def build_prompt(message: str, history: List[Dict[str, Any]], risk_level: str, u
     """Route the question, gather context and assemble the chat messages. No model calls."""
     # 1. Intent Determination & Prompt Selection
     intent = classify_intent(message)
-    if intent == "player_advice":
-        system_prompt = f"{prompts.ADVICE_PROMPT}\n\n### EXAMPLES:{prompts.FEW_SHOT_ADVICE}"
-    else:
-        system_prompt = prompts.GENERAL_PROMPT
     logger.info(f"🎯 Intent: {intent}")
 
     # 2. Computed recommendations
     transfer_context, chip_advice = "", ""
     transfers: List[optimizer.TransferSuggestion] = []
     captains: List[str] = []
+    rendered_plan = ""
     # Computed for any advice question, including one routed to fixtures
     # ("Who should I bring in for a good fixture run?").
     if wants_advice(message) and next_gw:
         try:
             with sqlite3.connect(config.DB_NAME) as conn:
-                transfer_context, transfers, captains = FPLService.get_transfer_context(
+                transfer_context, transfers, captains, rendered_plan = FPLService.get_transfer_context(
                     conn, next_gw, faiss_service, user_team)
             chip_advice = utils.get_chip_strategy_advice(user_team.get("player_data", []), next_gw)
         except Exception as e:
             logger.warning(f"⚠️ Advice retrieval warning: {e}")
+
+    # The table is shown only with ADVICE_PROMPT, which tells the model it is on screen. Other intents
+    # still get the computed moves as context text. Without a plan, the advice prompt (which forbids
+    # numbers because "the table has them") would leave the user with no plan at all.
+    if intent == "player_advice" and rendered_plan:
+        system_prompt = f"{prompts.ADVICE_PROMPT}\n\n### EXAMPLES:{prompts.FEW_SHOT_ADVICE}"
+    elif intent == "player_advice":
+        system_prompt = prompts.GENERAL_PROMPT + prompts.NO_PLAN_NOTE
+        rendered_plan = PLAN_UNAVAILABLE
+    else:
+        system_prompt = prompts.GENERAL_PROMPT
+        rendered_plan = ""
 
     # 3. Semantic Search (Static RAG)
     try:
@@ -392,7 +411,8 @@ def build_prompt(message: str, history: List[Dict[str, Any]], risk_level: str, u
         transfer_context, chip_advice,
         risk_level, format_history(history)
     )
-    return PromptBundle(messages=messages, intent=intent, transfers=transfers, captains=captains)
+    return PromptBundle(messages=messages, intent=intent, transfers=transfers, captains=captains,
+                        rendered_plan=rendered_plan)
 
 
 def chat_logic(
@@ -417,7 +437,12 @@ def chat_logic(
     prompt_str = model_service.render_prompt(bundle.messages)
 
     logger.info("🤖 Generating response...")
-    yield from stream_answer(model_service.generate_stream(prompt_str), prompt_str)
+    # The computed plan shows at once; the model's explanation streams in below it.
+    prefix = f"{bundle.rendered_plan}\n\n---\n\n" if bundle.rendered_plan else ""
+    if prefix:
+        yield prefix
+    for chunk in stream_answer(model_service.generate_stream(prompt_str), prompt_str):
+        yield prefix + chunk
 
 
 def stream_answer(responses: Iterable[GenerationResponse], prompt_str: str) -> Generator[str, None, None]:
@@ -480,17 +505,8 @@ def load_team_state(team_id: int) -> Tuple[Dict[str, Any], str, str]:
     if not user_team or not user_team.get("player_data"):
         raise ValueError(f"Team {team_id} not found or has no players.")
 
-    # --- Rich Context Injection ---
-    # Includes position (for legal swaps) and 'Next Match' to prevent hallucinations
-    user_team_list = "\n".join(
-        f"{p['name']} ({p.get('position', '?')}) | "
-        f"Sells: {optimizer.fmt_money(p['selling_price'])} | "
-        f"Next: {p.get('next_match', 'N/A')} | "
-        f"Form: {p.get('form', 0)} | "
-        f"xG: {p.get('xG', 0)} | "
-        f"xA: {p.get('xA', 0)}"
-        for p in user_team["player_data"]
-    )
+    # Position (for legal swaps), status/news and the next match, so the model need not guess them
+    user_team_list = utils.format_squad_list(user_team["player_data"])
 
     player_ids = [p['player_id'] for p in user_team["player_data"]]
     user_context = FPLService.get_user_team_context(player_ids, FAISSService.get_instance())

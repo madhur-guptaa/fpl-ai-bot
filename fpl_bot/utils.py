@@ -162,6 +162,42 @@ def _purchase_prices(team_id: int, player_ids: List[int], history_data: Dict[str
     return prices
 
 
+STATUS_LABELS = {"a": "Available", "d": "Doubtful", "i": "Injured", "s": "Suspended",
+                 "u": "Unavailable", "n": "Not eligible"}
+
+
+def describe_status(status: Optional[str], news: Optional[str]) -> str:
+    """'Injured: Hamstring injury - Expected back 04 Jan' from FPL's status code and news text."""
+    label = STATUS_LABELS.get(status or "a", "Unknown")
+    news = (news or "").strip()
+    return f"{label}: {news}" if news else label
+
+
+def format_squad_list(player_data: List[Dict[str, Any]]) -> str:
+    """
+    One line per squad player for the prompt: position, selling price, availability (status
+    and FPL's news), next match, form, xG and xA. Status and news are read from the database
+    so a frozen eval snapshot uses its own frozen values.
+    """
+    ids = [int(p["player_id"]) for p in player_data]
+    status = {}
+    if ids:
+        with sqlite3.connect(config.DB_NAME) as conn:
+            rows = conn.execute(f"SELECT player_id, status, news FROM players WHERE player_id IN "
+                                f"({','.join('?' * len(ids))})", ids).fetchall()
+        status = {pid: describe_status(st, news) for pid, st, news in rows}
+    return "\n".join(
+        f"{p['name']} ({p.get('position', '?')}) | "
+        f"Sells: {optimizer.fmt_money(p['selling_price'])} | "
+        f"Status: {status.get(int(p['player_id']), 'Unknown')} | "
+        f"Next: {p.get('next_match', 'N/A')} | "
+        f"Form: {p.get('form', 0)} | "
+        f"xG: {p.get('xG', 0)} | "
+        f"xA: {p.get('xA', 0)}"
+        for p in player_data
+    )
+
+
 def get_user_team(team_id: int, picks_gw: int, fixture_gw: int) -> Dict[str, Any]:
     """
     Fetch user's FPL team info AND explicitly attach their next fixture.

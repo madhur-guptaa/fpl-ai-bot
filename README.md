@@ -10,11 +10,13 @@ FPL API, computes legal, affordable transfers and a captain pick in code, and us
   (FPL's half-of-the-rise rule, using your public transfer history). Free Hit squads revert correctly.
 * **Transfers computed, not guessed:** every suggestion is the same position, affordable from bank +
   selling price, within the 3-per-club limit, available to play, and gains projected points.
-  The LLM presents and explains these options; it does not invent its own.
+  The plan and captain are shown as a code-rendered table above the answer, so every price,
+  projection and gain you act on comes from code; the LLM only explains the picks.
 * **Fixture-aware projections:** points over the next 3 gameweeks from form and points-per-game,
   scaled by each fixture's difficulty, with doubles, blanks, injuries and suspensions handled.
-* **Grounded answers:** opponents, prices and stats are injected into the prompt, and the model is
-  told to decline when the answer isn't in its context.
+* **Grounded answers:** opponents, prices, stats and each player's availability (FPL's status and
+  news: injuries, suspensions, departures) are injected into the prompt, and the model is told to
+  decline when the answer isn't in its context.
 * **Clean reasoning-model output:** the chain of thought is hidden; you see a progress line, then the
   answer. Running out of tokens or a truncated answer is reported, not shown as a broken reply.
 * **Measurable:** an offline eval harness scores any model on your frozen squad (see [Evals](#-evaluating-models)).
@@ -147,6 +149,19 @@ an 8,192-token budget is the most faithful (no invented numbers in 54 answers) b
 1.5 minutes per advice answer and needs ~15 GB of free GPU memory; set `MODEL_NAME` and
 `MAX_NEW_TOKENS` in `fpl_bot/config.py` to use it. Qwen3.5 invents numbers with thinking off and
 rarely finishes with it on. Samples are small: a few points' difference is noise.
+
+**Grounding changes** (R1, GW16 + leader's squad, 54 answers; old prompt rescored with today's
+checks). The plan table is now rendered by code, the model only explains it, the squad list
+carries status and news, and the prompt's example has no numbers to copy. `numbers_attributed`
+is the stricter check: each number must belong to the player it is written next to.
+
+| Prompt | All checks passed | Numbers grounded | Numbers attributed | Advice answer, median |
+|---|---|---|---|---|
+| Before (model writes the plan) | 80% | 93% | 81% | 19 s |
+| **After** | **94%** | **100%** | **98%** | **18 s** |
+
+The one remaining attribution error quotes a teammate's form. Descriptive words ("tough
+fixture" for difficulty 3) are not checked yet.
 
 ## 🗂️ Project structure
 

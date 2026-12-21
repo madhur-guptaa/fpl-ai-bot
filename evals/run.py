@@ -6,6 +6,8 @@ Run the eval cases against one model on a frozen snapshot.
 
 Each case goes through the app's real prompt pipeline (routing, computed
 recommendations, retrieval, chat template), so the score reflects the whole system.
+The checks score the model's text only; the code-rendered plan shown above it in the
+app is saved alongside as `rendered_plan`.
 Results are written to evals/results/ for `python -m evals.report`.
 
 After changing the checks, re-score saved answers without regenerating them:
@@ -84,7 +86,8 @@ def run_eval(snapshot_dir: str, model_name: Optional[str] = None, repeats: int =
             print(f"{mark} {case.id} #{repeat}: {gen.seconds:.1f}s, {gen.tokens} tokens")
             runs.append({
                 "case_id": case.id, "repeat": repeat, "question": case.question, "kind": case.kind,
-                "intent": bundle.intent, "answer": gen.answer, "finish_reason": gen.finish_reason,
+                "intent": bundle.intent, "answer": gen.answer, "rendered_plan": bundle.rendered_plan,
+                "finish_reason": gen.finish_reason,
                 "tokens": gen.tokens, "seconds": round(gen.seconds, 2),
                 "seconds_to_answer": None if gen.seconds_to_answer is None else round(gen.seconds_to_answer, 2),
                 "checks": [asdict(r) for r in results],
