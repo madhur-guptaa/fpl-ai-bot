@@ -15,6 +15,7 @@ from sklearn.ensemble import HistGradientBoostingRegressor
 
 from research.dataset.build import DECISIONS_DB
 from research.experiments.baselines import SEASONS, VALIDATION, interval
+from research.experiments.output import results_dir, save_and_print
 from research.sim.points_model import POSITION_CODE, STATUS_CODE
 
 from . import options
@@ -50,7 +51,7 @@ def option_table() -> pd.DataFrame:
             row["out_back"] = days_until_back(o["out"]["news"], today)
             row["out_unknown"] = float("unknown return" in o["out"]["news"].lower())
             rows.append(row)
-    return pd.DataFrame(rows).astype({"out_back": float})
+    return pd.DataFrame(rows).astype({"out_back": float, "out_minutes_3": float, "in_minutes_3": float})
 
 
 def predict(table: pd.DataFrame, features: List[str]) -> pd.Series:
@@ -96,10 +97,8 @@ def main() -> None:
                "B4 without return dates": chosen_points(table, predict(table, no_dates), 0),
                "B4 without any availability": chosen_points(table, predict(table, no_news), 0)}
     text = summarise(table, choices, "B3 first pick")
-    out = options.DATA_DIR / "experiments"
-    (out / "option_model.txt").write_text(text + "\n")
-    pd.DataFrame(choices).to_csv(out / "option_model.csv")
-    print(text)
+    save_and_print("option_model.txt", text)
+    pd.DataFrame(choices).to_csv(results_dir() / "option_model.csv")
 
 
 if __name__ == "__main__":

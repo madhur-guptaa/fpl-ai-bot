@@ -13,11 +13,11 @@ from functools import lru_cache
 import numpy as np
 import pandas as pd
 
-from research.dataset.repos import DATA_DIR
 from research.sim import engine, points_model, projections, squads
 from research.sim.data import load_outcomes, load_season
 
 from .baselines import HORIZON, SEASONS, VALIDATION, interval, one_thread
+from .output import results_dir
 
 THRESHOLDS = (0.1, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0)
 SQUADS = 60
@@ -59,7 +59,7 @@ def main() -> None:
     jobs = list(itertools.product(SEASONS, ("app", "model")))
     with ProcessPoolExecutor(WORKERS, initializer=one_thread) as pool:
         table = pd.concat(pool.map(play, jobs), ignore_index=True)
-    table.to_csv(DATA_DIR / "experiments" / "threshold.csv", index=False)
+    table.to_csv(results_dir() / "threshold.csv", index=False)
     keys = ["projection", "threshold"]
     totals = table.groupby(keys + ["season"])["points"].sum().unstack()
     chosen_on = [s for s in SEASONS if s != VALIDATION]

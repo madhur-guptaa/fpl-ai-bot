@@ -6,13 +6,14 @@ separate object, so a function that is not given it cannot use the future.
 """
 import sqlite3
 from dataclasses import dataclass, field
-from typing import Dict, List
+from typing import Dict, List, Optional
 
 import numpy as np
 import pandas as pd
 
 from research.dataset.build import DECISIONS_DB, RESULTS_DB
 
+FIRST_GW = 2  # in gameweek 1 the season totals are last season's
 FINAL_TEST_SEASONS = ("2025-26", "2026-27")
 POSITIONS = ("GK", "DEF", "MID", "FWD")
 UNKNOWN_PRICE = 10_000  # not in the game that week: nobody can afford it
@@ -40,6 +41,23 @@ class Season:
     @property
     def max_free_transfers(self) -> int:
         return 5 if self.name >= "2024-25" else 2
+
+    def recent(self, gw: int, column: str, back: int) -> Optional[np.ndarray]:
+        """
+        How much a season total grew over the `back` gameweeks before `gw`. None when an out-of-date copy at
+        either end would make it cover the wrong weeks.
+        """
+        now = pd.to_numeric(self.weeks[gw].table[column], errors="coerce").to_numpy(float)
+        then = gw - back
+        if self.weeks[gw].old_copy:
+            return None
+        if then < FIRST_GW:
+            return now
+        while then not in self.weeks:  # postponed in full (2022-23 GW7): the next copy has the same totals
+            then += 1
+        if self.weeks[then].old_copy:
+            return None
+        return now - pd.to_numeric(self.weeks[then].table[column], errors="coerce").fillna(0).to_numpy(float)
 
 
 @dataclass

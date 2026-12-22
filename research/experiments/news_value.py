@@ -14,12 +14,12 @@ import numpy as np
 import pandas as pd
 
 from research.dataset.build import DECISIONS_DB
-from research.dataset.repos import DATA_DIR
 from research.llm.news import day_of, days_until_back
 from research.sim import points_model
 from research.sim.data import load_outcomes, load_season
 
 from .baselines import HORIZON, SEASONS, interval, one_thread
+from .output import save_and_print
 
 MIN_OWNED = 1.0  # percent
 
@@ -69,9 +69,7 @@ def main() -> None:
         low, high = interval(weekly)
         lines.append(f"{kind:<24}{len(rows):>8}{rows['projected'].mean():>11.2f}{rows['actual'].mean():>8.2f}"
                      f"{rows['error'].mean():>+8.2f}   [{low:+.2f}, {high:+.2f}]")
-    text = "\n".join(lines)
-    (DATA_DIR / "experiments" / "news_value.txt").write_text(text + "\n")
-    print(text)
+    save_and_print("news_value.txt", "\n".join(lines))
 
 
 if __name__ == "__main__":

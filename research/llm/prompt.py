@@ -1,4 +1,6 @@
 """The question put to an LLM: the optimiser's options and "save", in shuffled order, answered with a letter."""
+import hashlib
+import json
 import random
 from dataclasses import dataclass
 from datetime import date
@@ -41,6 +43,11 @@ class Prompt:
     messages: List[dict]
     letters: Dict[str, int]  # letter -> option rank, or SAVE
 
+    @property
+    def fingerprint(self) -> str:
+        """Changes when the question changes in any way, so an old answer is never matched to a new question."""
+        return hashlib.sha256(json.dumps([self.messages, self.letters]).encode()).hexdigest()[:16]
+
 
 def _availability(card: dict, variant: Variant) -> str:
     if variant.news == "none":
@@ -54,10 +61,11 @@ def _availability(card: dict, variant: Variant) -> str:
 def _player(card: dict, label: str, clubs: Dict[int, str], variant: Variant) -> str:
     fixtures = ", ".join(f"GW{f['gw']} {clubs[f['opponent']]} ({'home' if f['home'] else 'away'}, difficulty {f['difficulty']})"
                          for f in card["fixtures"]) or "none"
+    recent = "" if card["minutes_3"] is None else f", {card['minutes_3']} in the last 3 gameweeks"
     expected = "" if card["xg"] is None else f", xG {card['xg']}, xA {card['xa']}"
     return (f"{label} ({POSITION_NAMES[card['position']]}, {clubs[card['team']]}, £{card['price'] / 10:.1f}m)"
             f"{_availability(card, variant)}; form {card['form']}, {card['ppg']} points per game; "
-            f"minutes: {card['minutes']:.0f} this season, {card['minutes_3']} in the last 3 gameweeks; "
+            f"minutes: {card['minutes']:.0f} this season{recent}; "
             f"{card['goals']:.0f} goals, {card['assists']:.0f} assists{expected}; owned by {card['owned']}%; "
             f"fixtures: {fixtures}; projected {card['projected']:.1f} points")
 

@@ -114,3 +114,16 @@ def test_interval_covers_the_mean():
     values = pd.Series(np.random.default_rng(0).normal(2, 1, 60), index=index)
     low, high = baselines.interval(values)
     assert low < values.mean() < high and high - low < 1.5
+
+
+def test_recent_change_handles_postponed_and_outdated_weeks():
+    season, week, _ = make_season(1)
+    played = {2: 90, 3: 180, 4: 270, 5: 360, 6: 450, 8: 540, 9: 630, 10: 720}  # minutes so far; gameweek 7 postponed
+    season.weeks = {gw: data.Week(gw, week.table.assign(minutes=m), week.fixtures, gw == 4, week.price, week.team, week.available)
+                    for gw, m in played.items()}
+    assert season.recent(10, "minutes", 3)[0] == 180  # gameweeks 8 and 9; nobody played in 7
+    assert season.recent(8, "minutes", 1)[0] == 0
+    assert season.recent(3, "minutes", 3)[0] == 180  # since the start of the season
+    assert season.recent(4, "minutes", 1) is None  # this copy is out of date
+    assert season.recent(5, "minutes", 1) is None  # so is the one it would be compared with
+    assert season.recent(6, "minutes", 1)[0] == 90

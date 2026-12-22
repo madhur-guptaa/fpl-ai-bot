@@ -16,9 +16,10 @@ import numpy as np
 import pandas as pd
 from threadpoolctl import threadpool_limits
 
-from research.dataset.repos import DATA_DIR
 from research.sim import engine, points_model, projections, squads
 from research.sim.data import load_outcomes, load_season
+
+from .output import results_dir
 
 SEASONS = ("2020-21", "2021-22", "2022-23", "2023-24")
 VALIDATION = "2023-24"
@@ -153,8 +154,7 @@ def main() -> None:
     with ProcessPoolExecutor(WORKERS, initializer=one_thread) as pool:
         results = list(pool.map(run_season, SEASONS))
     tables = {k: pd.concat([r[k] for r in results], ignore_index=True) for k in results[0]}
-    out = DATA_DIR / "experiments"
-    out.mkdir(parents=True, exist_ok=True)
+    out = results_dir()
     for name, table in tables.items():
         table.to_csv(out / f"baselines_{name}.csv", index=False)
     text = report(tables["single"], tables["season"], tables["accuracy"])

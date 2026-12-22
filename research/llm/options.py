@@ -9,7 +9,7 @@ Writes two files per season to data/research/options/, so a chooser can be given
 """
 import json
 from concurrent.futures import ProcessPoolExecutor
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import numpy as np
 import pandas as pd
@@ -27,12 +27,10 @@ MANAGED_FOR = 5  # gameweeks the planner has run a squad before it counts as man
 SAVE = -1
 
 
-def player_card(season: Season, gw: int, p: int, near: np.ndarray, far: np.ndarray) -> dict:
+def player_card(season: Season, gw: int, p: int, near: np.ndarray, far: np.ndarray, minutes_3: Optional[np.ndarray]) -> dict:
     """What the public pages showed about a player before the deadline."""
     week = season.weeks[gw]
     row = week.table.iloc[p]
-    recent = [season.weeks[g].table["minutes"].iloc[p] for g in (gw, gw - 3) if g in season.weeks and g >= 2]
-    minutes_3 = recent[0] - recent[1] if len(recent) == 2 and pd.notna(recent[1]) else row["minutes"]
     fixtures = []
     for fx in week.fixtures.sort_values(["event", "kickoff"]).itertuples():
         if fx.event < gw + HORIZON and week.team[p] in (fx.home_id, fx.away_id):
@@ -45,7 +43,7 @@ def player_card(season: Season, gw: int, p: int, near: np.ndarray, far: np.ndarr
 
     return {"id": int(season.ids[p]), "name": season.names[p], "position": season.position[p], "team": int(week.team[p]),
             "price": int(week.price[p]), "status": row["status"], "chance": number("chance_next", 0), "news": row["news"] or "",
-            "form": number("form"), "ppg": number("ppg"), "minutes": number("minutes", 0), "minutes_3": int(minutes_3 or 0),
+            "form": number("form"), "ppg": number("ppg"), "minutes": number("minutes", 0), "minutes_3": None if minutes_3 is None else int(minutes_3[p]),
             "goals": number("goals", 0), "assists": number("assists", 0), "xg": number("xg"), "xa": number("xa"),
             "owned": number("selected_pct"), "fixtures": fixtures, "next": float(near[p]), "projected": float(far[p])}
 
@@ -77,12 +75,13 @@ def build(name: str) -> Tuple[str, int]:
         if gw >= points_model.FIRST_GW + MANAGED_FOR:
             groups.append(("managed", managed[gw]))
         order = np.argsort(-far[gw], kind="stable")
+        about = (near[gw], far[gw], season.recent(gw, "minutes", 3))
         for kind, group in groups:
             for i, squad in enumerate(group):
                 moves = engine.rank_moves(squad, season, week, far[gw], order)[:OPTIONS]
                 key = {"id": f"{name}_{gw}_{kind}_{i}", "season": name, "gw": gw}
                 questions.append({**key, "squads": kind, "old_copy": week.old_copy, "horizon": HORIZON, "options": [
-                    {"out": player_card(season, gw, m.out, near[gw], far[gw]), "in": player_card(season, gw, m.into, near[gw], far[gw]),
+                    {"out": player_card(season, gw, m.out, *about), "in": player_card(season, gw, m.into, *about),
                      "gain": m.gain, "bank_after": m.bank_after} for m in moves]})
                 stay = engine.points_over(squad.players, season, outcomes, near, gws)
                 scores.append({**key, "save": stay, "options": [

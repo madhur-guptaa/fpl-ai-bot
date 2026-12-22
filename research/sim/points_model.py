@@ -9,10 +9,9 @@ import numpy as np
 import pandas as pd
 from sklearn.ensemble import HistGradientBoostingRegressor
 
-from .data import Outcomes, Season
+from .data import FIRST_GW, Outcomes, Season
 from .projections import HORIZON
 
-FIRST_GW = 2  # in gameweek 1 the season totals are last season's
 TOTALS = ("total_points", "minutes", "goals", "assists", "clean_sheets", "xg", "xa")
 RECENT = (1, 3, 5)  # gameweeks back
 STATUS_CODE = {"a": 0, "d": 1, "i": 2, "s": 3, "n": 4, "u": 5}
@@ -40,9 +39,8 @@ def player_features(season: Season, gw: int) -> pd.DataFrame:
         now = pd.to_numeric(t[column], errors="coerce").astype(float)
         f[f"{column}_per_gw"] = now / max(gw - 1, 1)
         for back in RECENT:
-            then = gw - back
-            earlier = season.weeks[then].table[column].astype(float).fillna(0) if then >= FIRST_GW and then in season.weeks else 0.0
-            f[f"{column}_last{back}"] = now - earlier
+            change = season.recent(gw, column, back)
+            f[f"{column}_last{back}"] = np.nan if change is None else change
     return f
 
 
