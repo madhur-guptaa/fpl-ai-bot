@@ -21,3 +21,6 @@ evals/results/
 # collector
 collector/.env
 collector/data/
+
+# research: model API settings
+research/.env
