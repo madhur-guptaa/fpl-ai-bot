@@ -1,6 +1,7 @@
 # Plan: a small LLM that makes FPL decisions
 
-Status: agreed 2026-12-22. Phase 1 (dataset) is built and passes gate 1; see `research/README.md`.
+Status: agreed 2026-12-22. Phases 1 (dataset) and 2 (simulator, baselines) are built and pass their gates;
+results are in `research/README.md`.
 
 Agreed: no chips in version 1, decisions judged over three gameweeks, and if a simple statistical model
 does as well as the LLM, we use that and stop.
@@ -142,6 +143,8 @@ points exactly, leaving out chip weeks.
 - Random legal squads weighted by ownership, so they look like real ones.
 - About 200 per gameweek. More adds little, as shown above.
 - A set of real squads from the collector for the live season.
+- From phase 3, also squads the planner has already managed for some weeks. Random squads have more weak
+  players, so they may overstate what a good transfer is worth.
 
 ### Two ways to score
 
@@ -156,7 +159,7 @@ points exactly, leaving out chip weeks.
 | B1 | Current app planner | where we are now |
 | B2 | FPL's own expected points (`ep_next`) with our planner | whether our projection is any good |
 | B3 | Better projection with our planner | the best optimiser alone |
-| B4 | A small statistical model choosing from the same top 10, including status and chance of playing | whether an LLM is needed at all |
+| B4 | A small statistical model choosing from the same top 10, including status and chance of playing (built in phase 3, with the option lists it needs) | whether an LLM is needed at all |
 | B5 | Perfect hindsight | the ceiling |
 
 B3 is a gradient-boosted model using minutes, xG and xA where available, fixtures, home or away, price
